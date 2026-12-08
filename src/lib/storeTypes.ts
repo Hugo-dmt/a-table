@@ -1,0 +1,88 @@
+import type {
+  ActiveTab,
+  Household,
+  HouseholdInvitation,
+  HouseholdMember,
+  MealPlanEntry,
+  MealSlot,
+  Recipe,
+  ShoppingHistoryItem,
+  ShoppingItem,
+  Tag,
+  UserProfile,
+} from '../types';
+
+export interface AppContextValue {
+  // Mode & Auth
+  isSupabaseMode: boolean;
+  loading: boolean;
+  user: UserProfile | null;
+  demoUsers: UserProfile[];
+  signInWithGoogle: () => Promise<void>;
+  signOut: () => Promise<void>;
+  switchDemoUser: (userId: string) => void;
+
+  // Navigation
+  activeTab: ActiveTab;
+  setActiveTab: (tab: ActiveTab) => void;
+
+  // Toast feedback
+  toast: { message: string; undo?: () => void } | null;
+  showToast: (message: string, undo?: () => void) => void;
+  dismissToast: () => void;
+
+  // Households
+  households: Household[];
+  activeHousehold: Household | null;
+  members: HouseholdMember[];
+  invitations: HouseholdInvitation[];
+  selectHousehold: (householdId: string) => void;
+  createHousehold: (name: string) => Promise<void>;
+  inviteByEmail: (email: string) => Promise<{ error?: string }>;
+  revokeInvitation: (invitationId: string) => Promise<void>;
+  acceptInvitationDemo: (invitationId: string) => Promise<void>;
+
+  // Tags (scoped to activeHousehold)
+  tags: Tag[];
+  createTag: (name: string, color: string) => Promise<Tag | null>;
+  deleteTag: (tagId: string) => Promise<void>;
+
+  // Recipes (scoped to activeHousehold)
+  recipes: Recipe[];
+  createRecipe: (
+    data: Omit<Recipe, 'id' | 'householdId' | 'createdAt' | 'updatedAt'>
+  ) => Promise<Recipe | null>;
+  updateRecipe: (
+    recipeId: string,
+    patch: Partial<Omit<Recipe, 'id' | 'householdId' | 'createdAt'>>
+  ) => Promise<void>;
+  deleteRecipe: (recipeId: string) => Promise<void>;
+  rateRecipe: (recipeId: string, rating: number) => Promise<void>;
+
+  // Meal Plans (scoped to activeHousehold, auto-pruned beyond -4 weeks)
+  mealPlans: MealPlanEntry[];
+  addMealPlan: (
+    plannedDate: string,
+    recipeId: string,
+    mealSlot: MealSlot,
+    servingsOverride?: number
+  ) => Promise<void>;
+  moveMealPlan: (
+    entryId: string,
+    newDate: string,
+    newSlot: MealSlot
+  ) => Promise<void>;
+  removeMealPlan: (entryId: string) => Promise<void>;
+
+  // Shopping List & Autocomplete History (scoped to activeHousehold)
+  shoppingItems: ShoppingItem[];
+  shoppingHistory: ShoppingHistoryItem[];
+  addShoppingItem: (name: string, quantity?: string) => Promise<void>;
+  addRecipeIngredientsToShopping: (
+    recipe: Recipe,
+    targetServings: number
+  ) => Promise<number>;
+  toggleShoppingItem: (itemId: string) => Promise<void>;
+  deleteShoppingItem: (itemId: string) => Promise<void>;
+  clearCheckedShoppingItems: () => Promise<void>;
+}
