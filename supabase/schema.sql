@@ -3,9 +3,7 @@
 -- Mobile-exclusive French weekly meal planner & household grocery app
 -- =============================================================================
 
--- Enable UUID generation extensions
-create extension if not exists "uuid-ossp";
-create extension if not exists "pgcrypto";
+-- gen_random_uuid() is built into PostgreSQL 13+ (no public extensions needed)
 
 -- -----------------------------------------------------------------------------
 -- 1. Tables
@@ -122,12 +120,35 @@ create index if not exists idx_shopping_items_household
 create index if not exists idx_household_invitations_email_status
   on public.household_invitations (lower(invited_email), status);
 
+create index if not exists idx_households_created_by
+  on public.households (created_by);
+
+create index if not exists idx_household_members_user_id
+  on public.household_members (user_id);
+
+create index if not exists idx_household_invitations_household_id
+  on public.household_invitations (household_id);
+
+create index if not exists idx_household_invitations_invited_by
+  on public.household_invitations (invited_by);
+
+create index if not exists idx_recipe_tags_tag_id
+  on public.recipe_tags (tag_id);
+
+create index if not exists idx_meal_plans_recipe_id
+  on public.meal_plans (recipe_id);
+
 -- -----------------------------------------------------------------------------
 -- 3. Helper Functions & Triggers
 -- -----------------------------------------------------------------------------
 
 -- Checks whether the currently authenticated user belongs to a given household.
-create or replace function public.is_household_member(hid uuid)
+-- Placed in a non-exposed `private` schema so it cannot be called directly via the Data API.
+create schema if not exists private;
+revoke all on schema private from public, anon;
+grant usage on schema private to authenticated;
+
+create or replace function private.is_household_member(hid uuid)
 returns boolean
 language sql
 security definer
@@ -138,14 +159,18 @@ as $$
     select 1
     from public.household_members hm
     where hm.household_id = hid
-      and hm.user_id = auth.uid()
+      and hm.user_id = (select auth.uid())
   );
 $$;
+
+revoke all on function private.is_household_member(uuid) from public, anon;
+grant execute on function private.is_household_member(uuid) to authenticated;
 
 -- Automatically updates updated_at on recipes modifications.
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
+set search_path = public
 as $$
 begin
   new.updated_at = now();
@@ -208,6 +233,8 @@ begin
 end;
 $$;
 
+revoke all on function public.handle_new_user() from public, anon, authenticated;
+
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
@@ -239,6 +266,8 @@ begin
 end;
 $$;
 
+revoke all on function public.prune_old_meal_plans() from public, anon, authenticated;
+
 -- -----------------------------------------------------------------------------
 -- 4. Row-Level Security (RLS)
 -- -----------------------------------------------------------------------------
@@ -257,137 +286,158 @@ alter table public.shopping_history enable row level security;
 -- profiles: users can read/update their own profile, and read profiles of fellow household members
 create policy "profiles_select_self_or_household"
   on public.profiles for select
+  to authenticated
   using (
-    id = auth.uid()
+    id = (select auth.uid())
     or exists (
       select 1
       from public.household_members hm_self
       join public.household_members hm_other
         on hm_self.household_id = hm_other.household_id
-      where hm_self.user_id = auth.uid()
+      where hm_self.user_id = (select auth.uid())
         and hm_other.user_id = profiles.id
     )
   );
 
 create policy "profiles_insert_self"
   on public.profiles for insert
-  with check (id = auth.uid());
+  to authenticated
+  with check (id = (select auth.uid()));
 
 create policy "profiles_update_self"
   on public.profiles for update
-  using (id = auth.uid())
-  with check (id = auth.uid());
+  to authenticated
+  using (id = (select auth.uid()))
+  with check (id = (select auth.uid()));
 
 -- households
 create policy "households_select_member"
   on public.households for select
-  using (public.is_household_member(id) or created_by = auth.uid());
+  to authenticated
+  using (private.is_household_member(id) or created_by = (select auth.uid()));
 
 create policy "households_insert_authenticated"
   on public.households for insert
-  with check (auth.uid() is not null and created_by = auth.uid());
+  to authenticated
+  with check (created_by = (select auth.uid()));
 
 create policy "households_update_member"
   on public.households for update
-  using (public.is_household_member(id))
-  with check (public.is_household_member(id));
+  to authenticated
+  using (private.is_household_member(id))
+  with check (private.is_household_member(id));
 
 create policy "households_delete_member"
   on public.households for delete
-  using (public.is_household_member(id));
+  to authenticated
+  using (private.is_household_member(id));
 
 -- household_members
 create policy "household_members_select_member"
   on public.household_members for select
-  using (public.is_household_member(household_id));
+  to authenticated
+  using (private.is_household_member(household_id));
 
 create policy "household_members_insert_member_or_creator"
   on public.household_members for insert
+  to authenticated
   with check (
-    public.is_household_member(household_id)
+    private.is_household_member(household_id)
     or (
-      user_id = auth.uid()
+      user_id = (select auth.uid())
       and exists (
         select 1 from public.households h
-        where h.id = household_id and h.created_by = auth.uid()
+        where h.id = household_id and h.created_by = (select auth.uid())
       )
     )
   );
 
 create policy "household_members_update_member"
   on public.household_members for update
-  using (public.is_household_member(household_id))
-  with check (public.is_household_member(household_id));
+  to authenticated
+  using (private.is_household_member(household_id))
+  with check (private.is_household_member(household_id));
 
 create policy "household_members_delete_member"
   on public.household_members for delete
-  using (public.is_household_member(household_id) or user_id = auth.uid());
+  to authenticated
+  using (private.is_household_member(household_id) or user_id = (select auth.uid()));
 
 -- household_invitations
 create policy "household_invitations_select"
   on public.household_invitations for select
+  to authenticated
   using (
-    public.is_household_member(household_id)
-    or lower(invited_email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+    private.is_household_member(household_id)
+    or lower(invited_email) = lower(coalesce((select auth.jwt()) ->> 'email', ''))
   );
 
 create policy "household_invitations_insert_member"
   on public.household_invitations for insert
-  with check (public.is_household_member(household_id));
+  to authenticated
+  with check (private.is_household_member(household_id));
 
 create policy "household_invitations_update_member"
   on public.household_invitations for update
-  using (public.is_household_member(household_id))
-  with check (public.is_household_member(household_id));
+  to authenticated
+  using (private.is_household_member(household_id))
+  with check (private.is_household_member(household_id));
 
 create policy "household_invitations_delete_member"
   on public.household_invitations for delete
-  using (public.is_household_member(household_id));
+  to authenticated
+  using (private.is_household_member(household_id));
 
 -- tags
 create policy "tags_all_member"
   on public.tags for all
-  using (public.is_household_member(household_id))
-  with check (public.is_household_member(household_id));
+  to authenticated
+  using (private.is_household_member(household_id))
+  with check (private.is_household_member(household_id));
 
 -- recipes
 create policy "recipes_all_member"
   on public.recipes for all
-  using (public.is_household_member(household_id))
-  with check (public.is_household_member(household_id));
+  to authenticated
+  using (private.is_household_member(household_id))
+  with check (private.is_household_member(household_id));
 
 -- recipe_tags
 create policy "recipe_tags_all_member"
   on public.recipe_tags for all
+  to authenticated
   using (
     exists (
       select 1 from public.recipes r
       where r.id = recipe_tags.recipe_id
-        and public.is_household_member(r.household_id)
+        and private.is_household_member(r.household_id)
     )
   )
   with check (
     exists (
       select 1 from public.recipes r
       where r.id = recipe_tags.recipe_id
-        and public.is_household_member(r.household_id)
+        and private.is_household_member(r.household_id)
     )
   );
 
 -- meal_plans
 create policy "meal_plans_all_member"
   on public.meal_plans for all
-  using (public.is_household_member(household_id))
-  with check (public.is_household_member(household_id));
+  to authenticated
+  using (private.is_household_member(household_id))
+  with check (private.is_household_member(household_id));
 
 -- shopping_items
 create policy "shopping_items_all_member"
   on public.shopping_items for all
-  using (public.is_household_member(household_id))
-  with check (public.is_household_member(household_id));
+  to authenticated
+  using (private.is_household_member(household_id))
+  with check (private.is_household_member(household_id));
 
 -- shopping_history
 create policy "shopping_history_all_member"
   on public.shopping_history for all
-  using (public.is_household_member(household_id))
-  with check (public.is_household_member(household_id));
+  to authenticated
+  using (private.is_household_member(household_id))
+  with check (private.is_household_member(household_id));
