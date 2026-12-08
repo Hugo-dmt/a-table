@@ -472,18 +472,121 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   // Auth actions
+  const getAuthRedirectUrl = useCallback(
+    () => new URL(import.meta.env.BASE_URL, window.location.origin).toString(),
+    []
+  );
+
+  const formatAuthError = useCallback((message: string): string => {
+    const lower = message.toLowerCase();
+    if (lower.includes('invalid login credentials')) {
+      return 'E-mail ou mot de passe incorrect.';
+    }
+    if (lower.includes('email not confirmed')) {
+      return 'Confirmez d’abord votre adresse via le lien reçu par e-mail.';
+    }
+    if (lower.includes('user already registered')) {
+      return 'Un compte existe déjà avec cette adresse e-mail.';
+    }
+    if (lower.includes('password should be at least')) {
+      return 'Le mot de passe doit contenir au moins 6 caractères.';
+    }
+    if (lower.includes('rate limit') || lower.includes('too many requests')) {
+      return 'Trop de tentatives. Patientez quelques instants avant de réessayer.';
+    }
+    return message;
+  }, []);
+
   const signInWithGoogle = useCallback(async () => {
     if (isSupabaseMode && supabase) {
-      const redirectTo = new URL(import.meta.env.BASE_URL, window.location.origin).toString();
       await supabase.auth.signInWithOAuth({
         provider: 'google',
-        options: { redirectTo },
+        options: { redirectTo: getAuthRedirectUrl() },
       });
       return;
     }
     setUser(DEMO_USERS[0]);
     showToast(`Connecté en mode démo (${DEMO_USERS[0].fullName})`);
-  }, [isSupabaseMode, showToast]);
+  }, [getAuthRedirectUrl, isSupabaseMode, showToast]);
+
+  const signInWithMagicLink = useCallback(
+    async (rawEmail: string): Promise<{ error?: string }> => {
+      const email = rawEmail.trim().toLowerCase();
+      if (!email) return { error: 'Veuillez saisir votre adresse e-mail.' };
+      if (isSupabaseMode && supabase) {
+        const { error } = await supabase.auth.signInWithOtp({
+          email,
+          options: { emailRedirectTo: getAuthRedirectUrl() },
+        });
+        if (error) {
+          return { error: formatAuthError(error.message) };
+        }
+        return {};
+      }
+      setUser(DEMO_USERS[0]);
+      showToast(`Connecté en mode démo (${DEMO_USERS[0].fullName})`);
+      return {};
+    },
+    [formatAuthError, getAuthRedirectUrl, isSupabaseMode, showToast]
+  );
+
+  const signInWithEmail = useCallback(
+    async (rawEmail: string, password: string): Promise<{ error?: string }> => {
+      const email = rawEmail.trim().toLowerCase();
+      if (!email || !password) {
+        return { error: 'Veuillez saisir votre e-mail et votre mot de passe.' };
+      }
+      if (isSupabaseMode && supabase) {
+        const { error } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
+        if (error) {
+          return { error: formatAuthError(error.message) };
+        }
+        return {};
+      }
+      setUser(DEMO_USERS[0]);
+      showToast(`Connecté en mode démo (${DEMO_USERS[0].fullName})`);
+      return {};
+    },
+    [formatAuthError, isSupabaseMode, showToast]
+  );
+
+  const signUpWithEmail = useCallback(
+    async (
+      rawEmail: string,
+      password: string,
+      fullName?: string
+    ): Promise<{ error?: string; needsConfirmation?: boolean }> => {
+      const email = rawEmail.trim().toLowerCase();
+      if (!email || !password) {
+        return { error: 'Veuillez saisir votre e-mail et un mot de passe.' };
+      }
+      if (password.length < 6) {
+        return { error: 'Le mot de passe doit contenir au moins 6 caractères.' };
+      }
+      if (isSupabaseMode && supabase) {
+        const trimmedName = fullName?.trim();
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            emailRedirectTo: getAuthRedirectUrl(),
+            data: trimmedName ? { full_name: trimmedName } : undefined,
+          },
+        });
+        if (error) {
+          return { error: formatAuthError(error.message) };
+        }
+        return { needsConfirmation: !data.session };
+      }
+      setUser(DEMO_USERS[0]);
+      showToast(`Connecté en mode démo (${DEMO_USERS[0].fullName})`);
+      return { needsConfirmation: false };
+    },
+    [formatAuthError, getAuthRedirectUrl, isSupabaseMode, showToast]
+  );
 
   const signOut = useCallback(async () => {
     if (isSupabaseMode && supabase) {
@@ -1211,6 +1314,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       user,
       demoUsers: DEMO_USERS,
       signInWithGoogle,
+      signInWithMagicLink,
+      signInWithEmail,
+      signUpWithEmail,
       signOut,
       switchDemoUser,
 
@@ -1259,6 +1365,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       loading,
       user,
       signInWithGoogle,
+      signInWithMagicLink,
+      signInWithEmail,
+      signUpWithEmail,
       signOut,
       switchDemoUser,
       activeTab,

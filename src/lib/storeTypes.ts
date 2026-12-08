@@ -19,6 +19,16 @@ export interface AppContextValue {
   user: UserProfile | null;
   demoUsers: UserProfile[];
   signInWithGoogle: () => Promise<void>;
+  signInWithMagicLink: (email: string) => Promise<{ error?: string }>;
+  signInWithEmail: (
+    email: string,
+    password: string
+  ) => Promise<{ error?: string }>;
+  signUpWithEmail: (
+    email: string,
+    password: string,
+    fullName?: string
+  ) => Promise<{ error?: string; needsConfirmation?: boolean }>;
   signOut: () => Promise<void>;
   switchDemoUser: (userId: string) => void;
 

@@ -162,14 +162,14 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
               <p className="household-status-desc">
                 {isSupabaseMode
                   ? 'Vos recettes, menus et courses sont synchronisés en temps réel avec votre foyer.'
-                  : 'Ajoutez VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY pour basculer automatiquement sur Supabase + Google OAuth.'}
+                  : 'Ajoutez VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY pour basculer automatiquement sur Supabase.'}
               </p>
             </div>
           </div>
 
-          {/* Compte Google section */}
+          {/* Compte section */}
           <section className="household-section">
-            <h3 className="household-section-title">Compte Google</h3>
+            <h3 className="household-section-title">Mon compte</h3>
 
             {user ? (
               <div className="household-account-card">
@@ -237,7 +237,7 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
                       }}
                     >
                       <LogIn size={16} />
-                      Connexion Google
+                      Connexion démo
                     </button>
                   </div>
                 )}
@@ -245,7 +245,7 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
             ) : (
               <div className="household-account-card">
                 <p className="household-empty-copy">
-                  Connectez-vous avec votre compte Google pour retrouver vos
+                  Connectez-vous avec votre adresse e-mail pour retrouver vos
                   foyers et recettes.
                 </p>
                 <button
@@ -256,7 +256,7 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
                   }}
                 >
                   <LogIn size={16} />
-                  Connexion Google
+                  Se connecter
                 </button>
               </div>
             )}

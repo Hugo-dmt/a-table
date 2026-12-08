@@ -16,6 +16,7 @@ import { CookbookPanel } from './panels/CookbookPanel';
 import { ShoppingPanel } from './panels/ShoppingPanel';
 import { RecipeDetailSheet } from './components/RecipeDetailSheet';
 import { RecipeEditorSheet } from './components/RecipeEditorSheet';
+import { AuthScreen } from './components/AuthScreen';
 import { HouseholdSheet } from './components/HouseholdSheet';
 import type { MealSlot, Recipe } from './types';
 import {
@@ -199,7 +200,6 @@ function AppShell() {
     isSupabaseMode,
     loading,
     user,
-    signInWithGoogle,
     activeTab,
     setActiveTab,
     activeHousehold,
@@ -232,29 +232,7 @@ function AppShell() {
 
   // Live Supabase Auth gate when Supabase env vars are configured and no user is logged in
   if (isSupabaseMode && !loading && !user) {
-    return (
-      <div className="app-viewport">
-        <div className="app-shell">
-          <div className="auth-screen">
-            <div className="auth-logo" aria-hidden="true">
-              🍽️
-            </div>
-            <h1 className="auth-title">À Table</h1>
-            <p className="auth-subtitle">
-              Planifiez vos menus de la semaine à deux, partagez votre livre de
-              recettes et gérez votre liste de courses.
-            </p>
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={() => void signInWithGoogle()}
-            >
-              Continuer avec Google
-            </button>
-          </div>
-        </div>
-      </div>
-    );
+    return <AuthScreen />;
   }
 
   return (
