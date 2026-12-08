@@ -47,15 +47,13 @@ async function generateApiKeyPair(): Promise<{
 function buildAgentPrompt(params: {
   householdName: string;
   apiBaseUrl: string;
-  apiKey: string;
 }): string {
-  const { householdName, apiBaseUrl, apiKey } = params;
+  const { householdName, apiBaseUrl } = params;
   return `Tu es connecté au livre de recettes du foyer « ${householdName} » sur l'application À Table.
 
-## Connexion API (À Table — Muse API)
+## Connexion API REST (À Table)
 - URL de base : ${apiBaseUrl}
-- Authentification : ajoute systématiquement le header HTTP :
-  \`x-api-key: ${apiKey}\`
+- Authentification : ajoute le header HTTP \`x-api-key: <ATABLE_API_KEY>\` en lisant la clé depuis ton gestionnaire de secrets / variables d'environnement (ne stocke jamais la clé en clair dans le prompt).
 - Le foyer est verrouillé côté serveur par cette clé : n'envoie JAMAIS de champ \`household_id\` dans le body.
 - Aucune suppression (\`DELETE\`) n'est autorisée.
 
@@ -71,7 +69,7 @@ Paramètres query optionnels :
 
 ### 2. Ajouter ou mettre à jour une ou plusieurs recettes
 \`POST ${apiBaseUrl}/recipes\`
-- Header : \`Content-Type: application/json\` + \`x-api-key: ${apiKey}\`
+- Headers : \`Content-Type: application/json\` et \`x-api-key: <ATABLE_API_KEY>\`
 - Accepte un objet recette OU un tableau d'objets (import en masse).
 - Si \`external_id\` est fourni, l'API fait un upsert (mise à jour si la recette existe déjà dans ce foyer, création sinon).
 - Les \`tags\` manquants sont créés et liés automatiquement.
@@ -187,9 +185,8 @@ export function AgentIntegrationSection() {
     return buildAgentPrompt({
       householdName: activeHousehold.name,
       apiBaseUrl,
-      apiKey: activeNewKey ?? '<COLLE_TA_CLE_API_ICI>',
     });
-  }, [activeHousehold, apiBaseUrl, activeNewKey]);
+  }, [activeHousehold, apiBaseUrl]);
 
   if (!activeHousehold) return null;
 
@@ -243,8 +240,7 @@ export function AgentIntegrationSection() {
       }
 
       setNewlyCreatedKey({ householdId: activeHousehold.id, rawKey });
-      setShowPromptPreview(true);
-      showToast('Clé API générée ! Copiez le prompt pour votre agent.');
+      showToast('Clé API générée ! Copiez-la dans les secrets de votre outil.');
     } finally {
       setCreating(false);
     }
@@ -279,11 +275,11 @@ export function AgentIntegrationSection() {
       await navigator.clipboard.writeText(text);
       if (kind === 'key') {
         setCopiedKey(true);
-        showToast('Clé API copiée');
+        showToast('Clé API copiée (à coller dans les secrets de votre outil)');
         window.setTimeout(() => setCopiedKey(false), 2000);
       } else {
         setCopiedPrompt(true);
-        showToast('Prompt agent copié ! Collez-le dans Muse, Claude ou ChatGPT.');
+        showToast('Prompt copié (sans la clé secrète) !');
         window.setTimeout(() => setCopiedPrompt(false), 2200);
       }
     } catch {
@@ -296,16 +292,16 @@ export function AgentIntegrationSection() {
       <div className="household-section-header">
         <h3 className="household-section-title">
           <Bot size={15} />
-          Connecter un agent IA
+          Connecter un agent IA ou outil
         </h3>
-        <span className="chip chip--sm">API Muse</span>
+        <span className="chip chip--sm">API REST</span>
       </div>
 
       <p className="agent-intro">
-        Générez une clé API dédiée à ce foyer puis copiez le prompt prêt à
-        l&apos;emploi dans votre agent IA (Muse, Claude, ChatGPT…) pour qu&apos;il
-        puisse consulter et ajouter des recettes dans{' '}
-        <strong>{activeHousehold.name}</strong>.
+        Compatible avec <strong>Muse, Claude, ChatGPT, n8n, Make, Raccourcis iOS</strong>{' '}
+        ou tout script HTTP. Générez une clé API dédiée à{' '}
+        <strong>{activeHousehold.name}</strong>, ajoutez-la dans les secrets de
+        votre outil, puis copiez le prompt ci-dessous.
       </p>
 
       {/* Generate key form */}
@@ -316,7 +312,7 @@ export function AgentIntegrationSection() {
         <input
           type="text"
           className="field-input field-input--sm"
-          placeholder="Nom de l'outil (ex. Muse, Claude)"
+          placeholder="Nom de l'outil (ex. Muse, Claude, n8n)"
           value={keyLabel}
           onChange={(e) => setKeyLabel(e.target.value)}
           disabled={creating}
@@ -331,12 +327,12 @@ export function AgentIntegrationSection() {
         </button>
       </form>
 
-      {/* Newly created key (shown once) */}
+      {/* Newly created key (shown once, separate from prompt) */}
       {activeNewKey && (
         <div className="agent-new-key-card" role="status">
           <div className="agent-new-key-header">
             <ShieldCheck size={15} />
-            <span>Nouvelle clé API — affichée une seule fois</span>
+            <span>Clé secrète — affichée une seule fois (hors prompt)</span>
           </div>
           <div className="household-id-row">
             <code className="household-id-code">{activeNewKey}</code>
@@ -346,18 +342,18 @@ export function AgentIntegrationSection() {
               onClick={() => void handleCopyText(activeNewKey, 'key')}
             >
               {copiedKey ? <Check size={13} /> : <Copy size={13} />}
-              {copiedKey ? 'Copiée' : 'Copier'}
+              {copiedKey ? 'Copiée' : 'Copier la clé'}
             </button>
           </div>
         </div>
       )}
 
-      {/* Copyable Agent Prompt box */}
+      {/* Copyable Agent Prompt box (never contains the raw key) */}
       <div className="agent-prompt-card">
         <div className="agent-prompt-header">
           <span className="agent-prompt-title">
             <Sparkles size={14} />
-            Prompt prêt à coller dans votre agent
+            Prompt agent (sans clé en clair)
           </span>
           <button
             type="button"
@@ -368,13 +364,11 @@ export function AgentIntegrationSection() {
           </button>
         </div>
 
-        {!activeNewKey && (
-          <p className="agent-prompt-note">
-            Générez une clé ci-dessus pour l&apos;injecter automatiquement dans le
-            prompt (sinon un espace réservé <code>&lt;COLLE_TA_CLE_API_ICI&gt;</code>{' '}
-            est inclus).
-          </p>
-        )}
+        <p className="agent-prompt-note">
+          Par sécurité, la clé secrète n&apos;est jamais incluse dans le prompt :
+          elle reste référencée via <code>&lt;ATABLE_API_KEY&gt;</code> et se
+          copie séparément ci-dessus.
+        </p>
 
         {showPromptPreview && (
           <pre className="agent-prompt-preview">{agentPrompt}</pre>
@@ -388,9 +382,7 @@ export function AgentIntegrationSection() {
           {copiedPrompt ? <Check size={15} /> : <Copy size={15} />}
           {copiedPrompt
             ? 'Prompt copié !'
-            : activeNewKey
-              ? 'Copier le prompt (avec la clé incluse)'
-              : 'Copier le prompt pour mon agent'}
+            : 'Copier le prompt (sans la clé)'}
         </button>
       </div>
 
