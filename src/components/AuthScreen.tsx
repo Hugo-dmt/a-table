@@ -80,7 +80,7 @@ export function AuthScreen() {
           <div className="auth-logo" aria-hidden="true">
             🍽️
           </div>
-          <h1 className="auth-title">À Table</h1>
+          <h1 className="auth-title">En Couisine</h1>
           <p className="auth-subtitle">
             Planifiez vos menus de la semaine à deux, partagez votre livre de
             recettes et gérez votre liste de courses.

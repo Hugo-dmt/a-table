@@ -49,9 +49,9 @@ function buildAgentPrompt(params: {
   apiBaseUrl: string;
 }): string {
   const { householdName, apiBaseUrl } = params;
-  return `Tu es connecté au livre de recettes du foyer « ${householdName} » sur l'application À Table.
+  return `Tu es connecté au livre de recettes du foyer « ${householdName} » sur l'application En Couisine.
 
-## Connexion API REST (À Table)
+## Connexion API REST (En Couisine)
 - URL de base : ${apiBaseUrl}
 - Authentification : ajoute le header HTTP \`x-api-key: <ATABLE_API_KEY>\` en lisant la clé depuis ton gestionnaire de secrets / variables d'environnement (ne stocke jamais la clé en clair dans le prompt).
 - Le foyer est verrouillé côté serveur par cette clé : n'envoie JAMAIS de champ \`household_id\` dans le body.

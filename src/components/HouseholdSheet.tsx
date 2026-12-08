@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   Check,
-  Cloud,
   Copy,
   Crown,
-  HardDrive,
   Home,
   KeyRound,
   LogIn,
@@ -163,27 +161,6 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="sheet-body household-body">
-          {/* Status banner */}
-          <div
-            className={`household-status-banner${isSupabaseMode ? ' is-live' : ' is-demo'}`}
-          >
-            <div className="household-status-icon" aria-hidden="true">
-              {isSupabaseMode ? <Cloud size={18} /> : <HardDrive size={18} />}
-            </div>
-            <div className="household-status-copy">
-              <strong className="household-status-title">
-                {isSupabaseMode
-                  ? 'Connecté à Supabase'
-                  : 'Mode Démo (localStorage)'}
-              </strong>
-              <p className="household-status-desc">
-                {isSupabaseMode
-                  ? 'Vos recettes, menus et courses sont synchronisés en temps réel avec votre foyer.'
-                  : 'Ajoutez VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY pour basculer automatiquement sur Supabase.'}
-              </p>
-            </div>
-          </div>
-
           {/* Compte section */}
           <section className="household-section">
             <h3 className="household-section-title">Mon compte</h3>
@@ -220,12 +197,12 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
                     {demoUsers.length > 0 && (
                       <div className="household-user-switcher-wrap">
                         <span className="household-switcher-label">
-                          Profil démo actif :
+                          Profil actif :
                         </span>
                         <div
                           className="household-user-switcher"
                           role="radiogroup"
-                          aria-label="Changer d'utilisateur démo"
+                          aria-label="Changer d'utilisateur"
                         >
                           {demoUsers.map((demoUser) => {
                             const active = demoUser.id === user.id;
@@ -254,7 +231,7 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
                       }}
                     >
                       <LogIn size={16} />
-                      Connexion démo
+                      Connexion
                     </button>
                   </div>
                 )}

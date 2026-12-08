@@ -248,10 +248,8 @@ function AppShell() {
               🍲
             </div>
             <div>
-              <h1 className="app-brand-title">À Table</h1>
-              <p className="app-brand-sub">
-                {isSupabaseMode ? 'Supabase synchronisé' : 'Mode Démo · Local'}
-              </p>
+              <h1 className="app-brand-title">En Couisine</h1>
+              <p className="app-brand-sub">Menus &amp; recettes</p>
             </div>
           </div>
 
