@@ -5,8 +5,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Minus,
+  Moon,
   Plus,
   ShoppingBasket,
+  Sun,
   Users,
   X,
 } from 'lucide-react';
@@ -126,13 +128,13 @@ function PlanRecipeSheet({
             </button>
           </div>
 
-          <div className="move-days-grid">
+          <div className="move-day-grid">
             {days.map((d) => (
               <button
                 key={d.iso}
                 type="button"
-                className={`move-day-btn ${selectedDate === d.iso ? 'is-selected' : ''} ${
-                  d.isToday ? 'is-today' : ''
+                className={`move-day-cell${selectedDate === d.iso ? ' is-selected' : ''}${
+                  d.isToday ? ' is-today' : ''
                 }`}
                 onClick={() => setSelectedDate(d.iso)}
               >
@@ -143,19 +145,21 @@ function PlanRecipeSheet({
           </div>
 
           <div className="picker-controls">
-            <div className="slot-toggle" role="group" aria-label="Créneau">
+            <div className="segmented-control" role="group" aria-label="Créneau">
               <button
                 type="button"
-                className={`slot-toggle-btn ${slot === 'midi' ? 'is-active' : ''}`}
+                className={`segmented-btn${slot === 'midi' ? ' is-active' : ''}`}
                 onClick={() => setSlot('midi')}
               >
+                <Sun size={15} />
                 Midi
               </button>
               <button
                 type="button"
-                className={`slot-toggle-btn ${slot === 'soir' ? 'is-active' : ''}`}
+                className={`segmented-btn${slot === 'soir' ? ' is-active' : ''}`}
                 onClick={() => setSlot('soir')}
               >
+                <Moon size={15} />
                 Soir
               </button>
             </div>

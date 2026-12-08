@@ -108,11 +108,23 @@ Format JSON d'une recette :
 \`PATCH ${apiBaseUrl}/recipes/{recipe_id}\`
 Champs autorisés uniquement : \`rating\` (1–5 ou \`null\`), \`status\`, \`notes\`, \`tags\`.
 
+### 4. Calendrier des menus
+- \`GET ${apiBaseUrl}/meal-plans\` : paramètres optionnels \`week=YYYY-Www\` ou \`from=YYYY-MM-DD&to=YYYY-MM-DD\` (max 62 jours, défaut : semaine courante).
+- \`POST ${apiBaseUrl}/meal-plans\` : objet ou tableau. Champs : \`external_id\` (requis, format recommandé \`muse:YYYY-Www:YYYY-MM-DD:midi|soir\`), \`planned_date\`, \`meal_slot\` (\`midi\`|\`soir\`), \`recipe_id\`, \`servings_override\`, \`position\`. Upsert idempotent sur \`external_id\`.
+- \`PATCH ${apiBaseUrl}/meal-plans/{meal_plan_id}\` : met à jour \`planned_date\`, \`meal_slot\`, \`recipe_id\`, \`servings_override\`, \`position\`.
+
+### 5. Liste de courses & historique
+- \`GET ${apiBaseUrl}/shopping-items\` : paramètres optionnels \`checked=true|false\`, \`include_archived=true|false\` (défaut \`false\`), \`q\`.
+- \`POST ${apiBaseUrl}/shopping-items\` : objet ou tableau. Champs : \`external_id\` (requis, format recommandé \`muse:YYYY-Www:slug-produit\` ou \`muse:must-have:slug-produit\`), \`name\` (requis), \`quantity\`, \`category\`, \`source\`, \`checked\`. Upsert idempotent + réactivation automatique.
+- \`PATCH ${apiBaseUrl}/shopping-items/{item_id}\` : met à jour \`name\`, \`quantity\`, \`category\`, \`source\`, \`checked\`.
+- \`POST ${apiBaseUrl}/shopping-items/archive-checked\` : archive les articles cochés sans suppression physique.
+- \`GET ${apiBaseUrl}/shopping-history\` : paramètres optionnels \`q\`, \`limit\` (défaut 20, max 100).
+
 ## Règles de comportement
 1. Avant d'ajouter une recette, vérifie si une recette similaire existe déjà via \`GET /recipes?q=...\`.
-2. Utilise toujours un \`external_id\` stable (ex. slug ou ID source) pour éviter les doublons.
+2. Utilise toujours un \`external_id\` stable pour éviter les doublons (recettes, repas et courses).
 3. Rédige les titres, ingrédients, étapes et notes en français clair.
-4. Confirme-moi toujours le titre et l'ID retourné après chaque ajout ou mise à jour.`;
+4. Confirme-moi toujours les éléments créés ou mis à jour après chaque action.`;
 }
 
 export function AgentIntegrationSection() {

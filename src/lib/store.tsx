@@ -266,6 +266,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .from('shopping_items')
           .select('id, household_id, name, quantity, checked, created_at')
           .in('household_id', householdIds)
+          .is('archived_at', null)
           .order('created_at', { ascending: false }),
         supabase
           .from('shopping_history')

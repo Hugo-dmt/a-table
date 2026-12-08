@@ -135,3 +135,119 @@ curl -sS -X PATCH "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/recip
   }'
 ```
 
+### 5. Calendrier des menus (`/meal-plans`)
+
+Format d'`external_id` recommandé pour Muse :
+- `muse:YYYY-Www:YYYY-MM-DD:midi|soir` (avec suffixe libre si plusieurs repas occupent le même créneau, ex. `muse:2026-W51:2026-12-15:soir:entree`).
+
+#### Lire une semaine ISO (`GET /meal-plans`)
+
+Accepte `week=YYYY-Www`, `from=YYYY-MM-DD&to=YYYY-MM-DD` (max 62 jours), ou aucun paramètre (semaine ISO courante).
+
+```bash
+curl -sS "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/meal-plans?week=2026-W51" \
+  -H "x-api-key: <MUSE_API_KEY>"
+```
+
+#### Planifier / mettre à jour des repas (`POST /meal-plans`)
+
+Accepte un objet ou un tableau d'objets. Upsert idempotent sur `(household_id, external_id)`.
+
+```bash
+curl -sS -X POST "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/meal-plans" \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: <MUSE_API_KEY>" \
+  -d '{
+    "external_id": "muse:2026-W51:2026-12-15:soir",
+    "planned_date": "2026-12-15",
+    "meal_slot": "soir",
+    "recipe_id": "<RECIPE_UUID>",
+    "servings_override": 2,
+    "position": 0
+  }'
+```
+
+#### Déplacer ou modifier un repas (`PATCH /meal-plans/:id`)
+
+Champs autorisés : `planned_date`, `meal_slot`, `recipe_id`, `servings_override`, `position`.
+
+```bash
+curl -sS -X PATCH "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/meal-plans/<MEAL_PLAN_UUID>" \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: <MUSE_API_KEY>" \
+  -d '{
+    "planned_date": "2026-12-16",
+    "meal_slot": "midi",
+    "servings_override": 4
+  }'
+```
+
+### 6. Liste de courses & historique (`/shopping-items`, `/shopping-history`)
+
+Format d'`external_id` recommandé pour Muse :
+- `muse:YYYY-Www:slug-produit` (pour les courses de la semaine)
+- `muse:must-have:slug-produit` (pour les récurrents du foyer)
+
+#### Lister les articles (`GET /shopping-items`)
+
+Paramètres optionnels : `checked=true|false`, `include_archived=true|false` (défaut `false`), `q`.
+
+```bash
+curl -sS "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-items?checked=false" \
+  -H "x-api-key: <MUSE_API_KEY>"
+```
+
+#### Ajouter / réactiver des articles en masse (`POST /shopping-items`)
+
+Upsert sur `(household_id, external_id)`, réactive automatiquement (`archived_at = null`) et alimente `shopping_history`.
+
+```bash
+curl -sS -X POST "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-items" \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: <MUSE_API_KEY>" \
+  -d '[
+    {
+      "external_id": "muse:2026-W51:rigatoni",
+      "name": "Rigatoni",
+      "quantity": "500 g",
+      "category": "Épicerie",
+      "source": "Menu semaine 51",
+      "checked": false
+    },
+    {
+      "external_id": "muse:must-have:skyr-nature",
+      "name": "Skyr nature",
+      "quantity": "2 pots",
+      "category": "Frais",
+      "source": "Récurrent foyer",
+      "checked": false
+    }
+  ]'
+```
+
+#### Cocher ou modifier un article (`PATCH /shopping-items/:id`)
+
+Champs autorisés : `name`, `quantity`, `category`, `source`, `checked`.
+
+```bash
+curl -sS -X PATCH "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-items/<ITEM_UUID>" \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: <MUSE_API_KEY>" \
+  -d '{ "checked": true }'
+```
+
+#### Archiver tous les articles cochés (`POST /shopping-items/archive-checked`)
+
+```bash
+curl -sS -X POST "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-items/archive-checked" \
+  -H "x-api-key: <MUSE_API_KEY>"
+```
+
+#### Consulter l'historique d'autocomplétion (`GET /shopping-history`)
+
+```bash
+curl -sS "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-history?q=skyr&limit=20" \
+  -H "x-api-key: <MUSE_API_KEY>"
+```
+
+

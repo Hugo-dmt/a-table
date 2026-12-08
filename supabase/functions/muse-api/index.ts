@@ -1095,6 +1095,1310 @@ async function handlePatchRecipe(
   });
 }
 
+// =============================================================================
+// Meal Plans Endpoints (/meal-plans, /meal-plans/:id)
+// =============================================================================
+
+const ALLOWED_MEAL_SLOTS = ['midi', 'soir'] as const;
+type MealSlot = (typeof ALLOWED_MEAL_SLOTS)[number];
+
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_WEEK_REGEX = /^(\d{4})-W(\d{2})$/;
+const MAX_MEAL_PLAN_RANGE_DAYS = 62;
+
+const MEAL_PLAN_POST_ALLOWED_KEYS = new Set([
+  'external_id',
+  'planned_date',
+  'meal_slot',
+  'recipe_id',
+  'servings_override',
+  'position',
+]);
+
+const MEAL_PLAN_PATCH_ALLOWED_KEYS = new Set([
+  'planned_date',
+  'meal_slot',
+  'recipe_id',
+  'servings_override',
+  'position',
+]);
+
+interface MealPlanRecipeSummaryRow {
+  id: string;
+  external_id: string | null;
+  title: string;
+  status: RecipeStatus;
+  effort: RecipeEffort | null;
+  season: string[];
+  prep_time: number;
+  cook_time: number;
+  servings: number;
+  emoji: string;
+}
+
+interface MealPlanDbRow {
+  id: string;
+  household_id: string;
+  external_id: string | null;
+  planned_date: string;
+  meal_slot: MealSlot;
+  position: number;
+  servings_override: number | null;
+  created_at: string;
+  recipes: MealPlanRecipeSummaryRow | null;
+}
+
+interface ValidatedMealPlanPost {
+  external_id: string;
+  planned_date: string;
+  meal_slot: MealSlot;
+  recipe_id: string;
+  servings_override: number | null;
+  position: number;
+}
+
+interface ValidatedMealPlanPatch {
+  planned_date?: string;
+  meal_slot?: MealSlot;
+  recipe_id?: string;
+  servings_override?: number | null;
+  position?: number;
+}
+
+const MEAL_PLAN_SELECT = `
+  id,
+  household_id,
+  external_id,
+  planned_date,
+  meal_slot,
+  position,
+  servings_override,
+  created_at,
+  recipes (
+    id,
+    external_id,
+    title,
+    status,
+    effort,
+    season,
+    prep_time,
+    cook_time,
+    servings,
+    emoji
+  )
+`;
+
+function parseStrictIsoDate(value: string): Date | null {
+  if (!ISO_DATE_REGEX.test(value)) return null;
+  const [y, m, d] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (
+    date.getUTCFullYear() !== y ||
+    date.getUTCMonth() !== m - 1 ||
+    date.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return date;
+}
+
+function formatIsoDateUTC(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function getIsoWeekInfoUTC(date: Date): { year: number; week: number; label: string } {
+  const target = new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
+  );
+  const dayNum = target.getUTCDay() || 7;
+  target.setUTCDate(target.getUTCDate() + 4 - dayNum);
+  const isoYear = target.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const week = Math.ceil(((target.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return {
+    year: isoYear,
+    week,
+    label: `${isoYear}-W${String(week).padStart(2, '0')}`,
+  };
+}
+
+function getIsoWeekBounds(
+  weekStr: string
+): { from: string; to: string; week: string } | null {
+  const match = ISO_WEEK_REGEX.exec(weekStr);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const week = Number(match[2]);
+  if (week < 1 || week > 53) return null;
+
+  // Jan 4 is always in ISO week 1
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const jan4Day = jan4.getUTCDay() || 7;
+  const week1Monday = new Date(jan4.getTime());
+  week1Monday.setUTCDate(jan4.getUTCDate() - (jan4Day - 1));
+
+  const monday = new Date(week1Monday.getTime());
+  monday.setUTCDate(week1Monday.getUTCDate() + (week - 1) * 7);
+
+  // Verify the computed Monday actually belongs to the requested ISO year/week
+  const check = getIsoWeekInfoUTC(monday);
+  if (check.year !== year || check.week !== week) {
+    return null;
+  }
+
+  const sunday = new Date(monday.getTime());
+  sunday.setUTCDate(monday.getUTCDate() + 6);
+
+  return {
+    from: formatIsoDateUTC(monday),
+    to: formatIsoDateUTC(sunday),
+    week: check.label,
+  };
+}
+
+function serializeMealPlan(row: MealPlanDbRow) {
+  const r = row.recipes;
+  return {
+    id: row.id,
+    external_id: row.external_id,
+    planned_date: row.planned_date,
+    meal_slot: row.meal_slot,
+    position: row.position,
+    servings_override: row.servings_override,
+    recipe: r
+      ? {
+          id: r.id,
+          external_id: r.external_id,
+          title: r.title,
+          status: r.status,
+          effort: r.effort,
+          season: r.season ?? [],
+          prep_time: r.prep_time,
+          cook_time: r.cook_time,
+          servings: r.servings,
+          emoji: r.emoji,
+        }
+      : null,
+  };
+}
+
+function validateMealPlanPost(
+  raw: unknown,
+  indexLabel?: string
+): { ok: true; value: ValidatedMealPlanPost } | { ok: false; error: string } {
+  const prefix = indexLabel ? `${indexLabel}: ` : '';
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: `${prefix}L'entrée de calendrier doit être un objet JSON.` };
+  }
+  for (const key of Object.keys(raw)) {
+    if (!MEAL_PLAN_POST_ALLOWED_KEYS.has(key)) {
+      return { ok: false, error: `${prefix}Champ non autorisé '${key}'.` };
+    }
+  }
+  if (typeof raw.external_id !== 'string' || raw.external_id.trim().length === 0) {
+    return {
+      ok: false,
+      error: `${prefix}'external_id' est requis et doit être une chaîne non vide.`,
+    };
+  }
+  if (typeof raw.planned_date !== 'string' || !parseStrictIsoDate(raw.planned_date)) {
+    return {
+      ok: false,
+      error: `${prefix}'planned_date' est requis au format YYYY-MM-DD valide.`,
+    };
+  }
+  let meal_slot: MealSlot = 'soir';
+  if (raw.meal_slot !== undefined) {
+    if (
+      typeof raw.meal_slot !== 'string' ||
+      !(ALLOWED_MEAL_SLOTS as readonly string[]).includes(raw.meal_slot)
+    ) {
+      return {
+        ok: false,
+        error: `${prefix}'meal_slot' doit être 'midi' ou 'soir'.`,
+      };
+    }
+    meal_slot = raw.meal_slot as MealSlot;
+  }
+  if (typeof raw.recipe_id !== 'string' || !UUID_REGEX.test(raw.recipe_id)) {
+    return {
+      ok: false,
+      error: `${prefix}'recipe_id' est requis et doit être un UUID valide.`,
+    };
+  }
+  let servings_override: number | null = null;
+  if (raw.servings_override !== undefined && raw.servings_override !== null) {
+    if (
+      typeof raw.servings_override !== 'number' ||
+      !Number.isInteger(raw.servings_override) ||
+      raw.servings_override <= 0
+    ) {
+      return {
+        ok: false,
+        error: `${prefix}'servings_override' doit être null ou un entier strictement positif.`,
+      };
+    }
+    servings_override = raw.servings_override;
+  }
+  let position = 0;
+  if (raw.position !== undefined) {
+    if (
+      typeof raw.position !== 'number' ||
+      !Number.isInteger(raw.position) ||
+      raw.position < 0
+    ) {
+      return {
+        ok: false,
+        error: `${prefix}'position' doit être un entier supérieur ou égal à 0.`,
+      };
+    }
+    position = raw.position;
+  }
+
+  return {
+    ok: true,
+    value: {
+      external_id: raw.external_id.trim(),
+      planned_date: raw.planned_date,
+      meal_slot,
+      recipe_id: raw.recipe_id,
+      servings_override,
+      position,
+    },
+  };
+}
+
+function validateMealPlanPatch(
+  raw: unknown
+): { ok: true; value: ValidatedMealPlanPatch } | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Le corps de la requête doit être un objet JSON.' };
+  }
+  const keys = Object.keys(raw);
+  if (keys.length === 0) {
+    return {
+      ok: false,
+      error:
+        'Au moins un champ parmi planned_date, meal_slot, recipe_id, servings_override ou position est requis.',
+    };
+  }
+  for (const key of keys) {
+    if (!MEAL_PLAN_PATCH_ALLOWED_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: `Champ non autorisé '${key}' pour PATCH /meal-plans/:id.`,
+      };
+    }
+  }
+
+  const out: ValidatedMealPlanPatch = {};
+
+  if ('planned_date' in raw) {
+    if (typeof raw.planned_date !== 'string' || !parseStrictIsoDate(raw.planned_date)) {
+      return { ok: false, error: `'planned_date' doit être au format YYYY-MM-DD valide.` };
+    }
+    out.planned_date = raw.planned_date;
+  }
+
+  if ('meal_slot' in raw) {
+    if (
+      typeof raw.meal_slot !== 'string' ||
+      !(ALLOWED_MEAL_SLOTS as readonly string[]).includes(raw.meal_slot)
+    ) {
+      return { ok: false, error: `'meal_slot' doit être 'midi' ou 'soir'.` };
+    }
+    out.meal_slot = raw.meal_slot as MealSlot;
+  }
+
+  if ('recipe_id' in raw) {
+    if (typeof raw.recipe_id !== 'string' || !UUID_REGEX.test(raw.recipe_id)) {
+      return { ok: false, error: `'recipe_id' doit être un UUID valide.` };
+    }
+    out.recipe_id = raw.recipe_id;
+  }
+
+  if ('servings_override' in raw) {
+    if (raw.servings_override === null) {
+      out.servings_override = null;
+    } else if (
+      typeof raw.servings_override === 'number' &&
+      Number.isInteger(raw.servings_override) &&
+      raw.servings_override > 0
+    ) {
+      out.servings_override = raw.servings_override;
+    } else {
+      return {
+        ok: false,
+        error: `'servings_override' doit être null ou un entier strictement positif.`,
+      };
+    }
+  }
+
+  if ('position' in raw) {
+    if (
+      typeof raw.position !== 'number' ||
+      !Number.isInteger(raw.position) ||
+      raw.position < 0
+    ) {
+      return {
+        ok: false,
+        error: `'position' doit être un entier supérieur ou égal à 0.`,
+      };
+    }
+    out.position = raw.position;
+  }
+
+  return { ok: true, value: out };
+}
+
+async function handleGetMealPlans(
+  admin: SupabaseClient,
+  householdId: string,
+  url: URL
+): Promise<Response> {
+  if (url.searchParams.has('household_id')) {
+    return errorResponse("Paramètre 'household_id' non autorisé.", 400);
+  }
+
+  const weekParam = url.searchParams.get('week')?.trim();
+  const fromParam = url.searchParams.get('from')?.trim();
+  const toParam = url.searchParams.get('to')?.trim();
+
+  if (weekParam && (fromParam || toParam)) {
+    return errorResponse(
+      "Utilisez soit 'week', soit 'from' et 'to', mais pas les deux.",
+      400
+    );
+  }
+  if ((fromParam && !toParam) || (!fromParam && toParam)) {
+    return errorResponse("Les paramètres 'from' et 'to' doivent être fournis ensemble.", 400);
+  }
+
+  let from: string;
+  let to: string;
+  let week: string | null = null;
+
+  if (weekParam) {
+    const bounds = getIsoWeekBounds(weekParam);
+    if (!bounds) {
+      return errorResponse(
+        "Paramètre 'week' invalide (format attendu : YYYY-Www, ex. 2026-W51).",
+        400
+      );
+    }
+    from = bounds.from;
+    to = bounds.to;
+    week = bounds.week;
+  } else if (fromParam && toParam) {
+    const fromDate = parseStrictIsoDate(fromParam);
+    const toDate = parseStrictIsoDate(toParam);
+    if (!fromDate || !toDate) {
+      return errorResponse(
+        "Paramètres 'from' et 'to' invalides (format attendu : YYYY-MM-DD).",
+        400
+      );
+    }
+    if (fromDate.getTime() > toDate.getTime()) {
+      return errorResponse("'from' doit être antérieur ou égal à 'to'.", 400);
+    }
+    const inclusiveDays =
+      Math.round((toDate.getTime() - fromDate.getTime()) / 86400000) + 1;
+    if (inclusiveDays > MAX_MEAL_PLAN_RANGE_DAYS) {
+      return errorResponse(
+        `La plage demandée dépasse le maximum autorisé (${MAX_MEAL_PLAN_RANGE_DAYS} jours).`,
+        400
+      );
+    }
+    from = fromParam;
+    to = toParam;
+    // Populate ISO week label if the range is an exact Monday-Sunday ISO week
+    if (inclusiveDays === 7 && fromDate.getUTCDay() === 1) {
+      week = getIsoWeekInfoUTC(fromDate).label;
+    }
+  } else {
+    const currentWeek = getIsoWeekInfoUTC(new Date());
+    const bounds = getIsoWeekBounds(currentWeek.label)!;
+    from = bounds.from;
+    to = bounds.to;
+    week = bounds.week;
+  }
+
+  const { data, error } = await admin
+    .from('meal_plans')
+    .select(MEAL_PLAN_SELECT)
+    .eq('household_id', householdId)
+    .gte('planned_date', from)
+    .lte('planned_date', to)
+    .order('planned_date', { ascending: true })
+    .order('meal_slot', { ascending: true })
+    .order('position', { ascending: true })
+    .order('created_at', { ascending: true });
+
+  if (error) {
+    return errorResponse('Erreur lors de la lecture du calendrier.', 500);
+  }
+
+  const mealPlans = ((data ?? []) as unknown as MealPlanDbRow[]).map(serializeMealPlan);
+
+  return jsonResponse({
+    from,
+    to,
+    week,
+    count: mealPlans.length,
+    meal_plans: mealPlans,
+  });
+}
+
+async function handlePostMealPlans(
+  admin: SupabaseClient,
+  householdId: string,
+  req: Request
+): Promise<Response> {
+  let rawBody: unknown;
+  try {
+    rawBody = await req.json();
+  } catch {
+    return errorResponse('Corps JSON invalide.', 400);
+  }
+
+  const isBulk = Array.isArray(rawBody);
+  const rawItems: unknown[] = isBulk ? rawBody : [rawBody];
+
+  if (rawItems.length === 0) {
+    return errorResponse('La liste de repas ne peut pas être vide.', 400);
+  }
+  if (rawItems.length > MAX_BULK_RECIPES) {
+    return errorResponse(
+      `Import limité à ${MAX_BULK_RECIPES} entrées par requête.`,
+      400
+    );
+  }
+
+  const validated: ValidatedMealPlanPost[] = [];
+  const seenExternalIds = new Set<string>();
+  for (let i = 0; i < rawItems.length; i++) {
+    const label = isBulk ? `meal_plans[${i}]` : undefined;
+    const res = validateMealPlanPost(rawItems[i], label);
+    if (!res.ok) {
+      return errorResponse(res.error, 400);
+    }
+    if (seenExternalIds.has(res.value.external_id)) {
+      return errorResponse(
+        `Doublon 'external_id' dans la requête : '${res.value.external_id}'.`,
+        400
+      );
+    }
+    seenExternalIds.add(res.value.external_id);
+    validated.push(res.value);
+  }
+
+  // Verify every recipe_id belongs to the locked household
+  const uniqueRecipeIds = Array.from(new Set(validated.map((m) => m.recipe_id)));
+  const { data: validRecipes, error: recipeCheckError } = await admin
+    .from('recipes')
+    .select('id')
+    .eq('household_id', householdId)
+    .in('id', uniqueRecipeIds);
+
+  if (recipeCheckError) {
+    return errorResponse('Erreur lors de la vérification des recettes.', 500);
+  }
+
+  const validRecipeSet = new Set((validRecipes ?? []).map((r) => r.id as string));
+  const missingRecipeId = uniqueRecipeIds.find((id) => !validRecipeSet.has(id));
+  if (missingRecipeId) {
+    return errorResponse(`Recette introuvable pour ce foyer : ${missingRecipeId}.`, 404);
+  }
+
+  // Pre-fetch existing meal_plans by external_id for safe upsert with partial unique index
+  const externalIds = validated.map((m) => m.external_id);
+  const { data: existingRows, error: existingError } = await admin
+    .from('meal_plans')
+    .select('id, external_id')
+    .eq('household_id', householdId)
+    .in('external_id', externalIds);
+
+  if (existingError) {
+    return errorResponse('Erreur lors de la vérification du calendrier.', 500);
+  }
+
+  const existingByExternalId = new Map<string, string>();
+  for (const row of existingRows ?? []) {
+    if (typeof row.external_id === 'string') {
+      existingByExternalId.set(row.external_id, row.id as string);
+    }
+  }
+
+  const results: Array<{
+    id: string;
+    external_id: string;
+    action: 'created' | 'updated';
+  }> = [];
+
+  for (const item of validated) {
+    const dbPayload = {
+      household_id: householdId,
+      external_id: item.external_id,
+      planned_date: item.planned_date,
+      meal_slot: item.meal_slot,
+      recipe_id: item.recipe_id,
+      servings_override: item.servings_override,
+      position: item.position,
+    };
+
+    const existingId = existingByExternalId.get(item.external_id);
+    if (existingId) {
+      const { data: updated, error: updateError } = await admin
+        .from('meal_plans')
+        .update(dbPayload)
+        .eq('id', existingId)
+        .eq('household_id', householdId)
+        .select('id')
+        .single();
+
+      if (updateError || !updated) {
+        return errorResponse('Erreur lors de la mise à jour du repas.', 500);
+      }
+      results.push({
+        id: updated.id as string,
+        external_id: item.external_id,
+        action: 'updated',
+      });
+    } else {
+      const { data: inserted, error: insertError } = await admin
+        .from('meal_plans')
+        .insert(dbPayload)
+        .select('id')
+        .single();
+
+      if (insertError || !inserted) {
+        return errorResponse('Erreur lors de la création du repas.', 500);
+      }
+      results.push({
+        id: inserted.id as string,
+        external_id: item.external_id,
+        action: 'created',
+      });
+    }
+  }
+
+  return jsonResponse(
+    {
+      ids: results.map((r) => r.id),
+      meal_plans: results,
+      count: results.length,
+    },
+    isBulk ? 200 : results[0].action === 'created' ? 201 : 200
+  );
+}
+
+async function handlePatchMealPlan(
+  admin: SupabaseClient,
+  householdId: string,
+  mealPlanId: string,
+  req: Request
+): Promise<Response> {
+  if (!UUID_REGEX.test(mealPlanId)) {
+    return errorResponse("Identifiant d'entrée calendrier invalide (UUID attendu).", 400);
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await req.json();
+  } catch {
+    return errorResponse('Corps JSON invalide.', 400);
+  }
+
+  const validation = validateMealPlanPatch(rawBody);
+  if (!validation.ok) {
+    return errorResponse(validation.error, 400);
+  }
+  const patch = validation.value;
+
+  const { data: existing, error: fetchError } = await admin
+    .from('meal_plans')
+    .select('id')
+    .eq('id', mealPlanId)
+    .eq('household_id', householdId)
+    .maybeSingle();
+
+  if (fetchError) {
+    return errorResponse("Erreur lors de la vérification de l'entrée.", 500);
+  }
+  if (!existing) {
+    return errorResponse('Entrée calendrier introuvable pour ce foyer.', 404);
+  }
+
+  if (patch.recipe_id !== undefined) {
+    const { data: recipeRow, error: recipeError } = await admin
+      .from('recipes')
+      .select('id')
+      .eq('id', patch.recipe_id)
+      .eq('household_id', householdId)
+      .maybeSingle();
+
+    if (recipeError) {
+      return errorResponse('Erreur lors de la vérification de la recette.', 500);
+    }
+    if (!recipeRow) {
+      return errorResponse('Recette introuvable pour ce foyer.', 404);
+    }
+  }
+
+  const { data: updatedRow, error: updateError } = await admin
+    .from('meal_plans')
+    .update(patch)
+    .eq('id', mealPlanId)
+    .eq('household_id', householdId)
+    .select(MEAL_PLAN_SELECT)
+    .single();
+
+  if (updateError || !updatedRow) {
+    return errorResponse("Erreur lors de la mise à jour de l'entrée.", 500);
+  }
+
+  return jsonResponse({
+    meal_plan: serializeMealPlan(updatedRow as unknown as MealPlanDbRow),
+  });
+}
+
+// =============================================================================
+// Shopping Items & History Endpoints
+// (/shopping-items, /shopping-items/:id, /shopping-items/archive-checked, /shopping-history)
+// =============================================================================
+
+const SHOPPING_POST_ALLOWED_KEYS = new Set([
+  'external_id',
+  'name',
+  'quantity',
+  'category',
+  'source',
+  'checked',
+]);
+
+const SHOPPING_PATCH_ALLOWED_KEYS = new Set([
+  'name',
+  'quantity',
+  'category',
+  'source',
+  'checked',
+]);
+
+interface ShoppingItemDbRow {
+  id: string;
+  household_id: string;
+  external_id: string | null;
+  name: string;
+  quantity: string;
+  category: string | null;
+  source: string | null;
+  checked: boolean;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ValidatedShoppingPost {
+  external_id: string;
+  name: string;
+  quantity: string;
+  category: string | null;
+  source: string | null;
+  checked: boolean;
+}
+
+interface ValidatedShoppingPatch {
+  name?: string;
+  quantity?: string;
+  category?: string | null;
+  source?: string | null;
+  checked?: boolean;
+}
+
+const SHOPPING_ITEM_SELECT =
+  'id, household_id, external_id, name, quantity, category, source, checked, archived_at, created_at, updated_at';
+
+function cleanText(value: string): string {
+  return value.trim().replace(/\s+/g, ' ');
+}
+
+function serializeShoppingItem(row: ShoppingItemDbRow) {
+  return {
+    id: row.id,
+    external_id: row.external_id,
+    name: row.name,
+    quantity: row.quantity ?? '',
+    category: row.category ?? null,
+    source: row.source ?? null,
+    checked: Boolean(row.checked),
+    archived_at: row.archived_at ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function parseBooleanParam(
+  raw: string | null,
+  field: string
+): { ok: true; value: boolean | undefined } | { ok: false; error: string } {
+  if (raw === null) return { ok: true, value: undefined };
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'true') return { ok: true, value: true };
+  if (lower === 'false') return { ok: true, value: false };
+  return { ok: false, error: `Paramètre '${field}' invalide (attendu : true ou false).` };
+}
+
+function validateShoppingPost(
+  raw: unknown,
+  indexLabel?: string
+): { ok: true; value: ValidatedShoppingPost } | { ok: false; error: string } {
+  const prefix = indexLabel ? `${indexLabel}: ` : '';
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: `${prefix}L'article doit être un objet JSON.` };
+  }
+  for (const key of Object.keys(raw)) {
+    if (!SHOPPING_POST_ALLOWED_KEYS.has(key)) {
+      return { ok: false, error: `${prefix}Champ non autorisé '${key}'.` };
+    }
+  }
+  if (typeof raw.external_id !== 'string' || raw.external_id.trim().length === 0) {
+    return {
+      ok: false,
+      error: `${prefix}'external_id' est requis et doit être une chaîne non vide.`,
+    };
+  }
+  if (typeof raw.name !== 'string' || cleanText(raw.name).length === 0) {
+    return {
+      ok: false,
+      error: `${prefix}'name' est requis et doit être une chaîne non vide.`,
+    };
+  }
+
+  let quantity = '';
+  if (raw.quantity !== undefined && raw.quantity !== null) {
+    if (typeof raw.quantity !== 'string') {
+      return { ok: false, error: `${prefix}'quantity' doit être une chaîne ou null.` };
+    }
+    quantity = cleanText(raw.quantity);
+  }
+
+  let category: string | null = null;
+  if (raw.category !== undefined && raw.category !== null) {
+    if (typeof raw.category !== 'string') {
+      return { ok: false, error: `${prefix}'category' doit être une chaîne ou null.` };
+    }
+    const cleaned = cleanText(raw.category);
+    category = cleaned.length > 0 ? cleaned : null;
+  }
+
+  let source: string | null = null;
+  if (raw.source !== undefined && raw.source !== null) {
+    if (typeof raw.source !== 'string') {
+      return { ok: false, error: `${prefix}'source' doit être une chaîne ou null.` };
+    }
+    const cleaned = cleanText(raw.source);
+    source = cleaned.length > 0 ? cleaned : null;
+  }
+
+  let checked = false;
+  if (raw.checked !== undefined) {
+    if (typeof raw.checked !== 'boolean') {
+      return { ok: false, error: `${prefix}'checked' doit être un booléen.` };
+    }
+    checked = raw.checked;
+  }
+
+  return {
+    ok: true,
+    value: {
+      external_id: raw.external_id.trim(),
+      name: cleanText(raw.name),
+      quantity,
+      category,
+      source,
+      checked,
+    },
+  };
+}
+
+function validateShoppingPatch(
+  raw: unknown
+): { ok: true; value: ValidatedShoppingPatch } | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Le corps de la requête doit être un objet JSON.' };
+  }
+  const keys = Object.keys(raw);
+  if (keys.length === 0) {
+    return {
+      ok: false,
+      error: 'Au moins un champ parmi name, quantity, category, source ou checked est requis.',
+    };
+  }
+  for (const key of keys) {
+    if (!SHOPPING_PATCH_ALLOWED_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: `Champ non autorisé '${key}' pour PATCH /shopping-items/:id.`,
+      };
+    }
+  }
+
+  const out: ValidatedShoppingPatch = {};
+
+  if ('name' in raw) {
+    if (typeof raw.name !== 'string' || cleanText(raw.name).length === 0) {
+      return { ok: false, error: `'name' doit être une chaîne non vide.` };
+    }
+    out.name = cleanText(raw.name);
+  }
+
+  if ('quantity' in raw) {
+    if (raw.quantity === null) {
+      out.quantity = '';
+    } else if (typeof raw.quantity === 'string') {
+      out.quantity = cleanText(raw.quantity);
+    } else {
+      return { ok: false, error: `'quantity' doit être une chaîne ou null.` };
+    }
+  }
+
+  if ('category' in raw) {
+    if (raw.category === null) {
+      out.category = null;
+    } else if (typeof raw.category === 'string') {
+      const cleaned = cleanText(raw.category);
+      out.category = cleaned.length > 0 ? cleaned : null;
+    } else {
+      return { ok: false, error: `'category' doit être une chaîne ou null.` };
+    }
+  }
+
+  if ('source' in raw) {
+    if (raw.source === null) {
+      out.source = null;
+    } else if (typeof raw.source === 'string') {
+      const cleaned = cleanText(raw.source);
+      out.source = cleaned.length > 0 ? cleaned : null;
+    } else {
+      return { ok: false, error: `'source' doit être une chaîne ou null.` };
+    }
+  }
+
+  if ('checked' in raw) {
+    if (typeof raw.checked !== 'boolean') {
+      return { ok: false, error: `'checked' doit être un booléen.` };
+    }
+    out.checked = raw.checked;
+  }
+
+  return { ok: true, value: out };
+}
+
+async function recordShoppingHistory(
+  admin: SupabaseClient,
+  householdId: string,
+  names: string[]
+): Promise<void> {
+  const counts = new Map<string, number>();
+  for (const raw of names) {
+    const cleaned = cleanText(raw);
+    if (!cleaned) continue;
+    counts.set(cleaned, (counts.get(cleaned) ?? 0) + 1);
+  }
+  if (counts.size === 0) return;
+
+  const uniqueNames = Array.from(counts.keys());
+  const { data: existingRows, error: fetchError } = await admin
+    .from('shopping_history')
+    .select('id, name, use_count')
+    .eq('household_id', householdId)
+    .in('name', uniqueNames);
+
+  if (fetchError) {
+    throw new Error('Erreur lors de la mise à jour de shopping_history.');
+  }
+
+  const existingByName = new Map<string, { id: string; use_count: number }>();
+  for (const row of existingRows ?? []) {
+    existingByName.set(row.name as string, {
+      id: row.id as string,
+      use_count: row.use_count as number,
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  const toInsert: Array<{
+    household_id: string;
+    name: string;
+    use_count: number;
+    last_used_at: string;
+  }> = [];
+
+  for (const [name, delta] of counts.entries()) {
+    const existing = existingByName.get(name);
+    if (existing) {
+      await admin
+        .from('shopping_history')
+        .update({
+          use_count: existing.use_count + delta,
+          last_used_at: nowIso,
+        })
+        .eq('id', existing.id)
+        .eq('household_id', householdId);
+    } else {
+      toInsert.push({
+        household_id: householdId,
+        name,
+        use_count: delta,
+        last_used_at: nowIso,
+      });
+    }
+  }
+
+  if (toInsert.length > 0) {
+    await admin
+      .from('shopping_history')
+      .upsert(toInsert, { onConflict: 'household_id,name' });
+  }
+}
+
+async function handleGetShoppingItems(
+  admin: SupabaseClient,
+  householdId: string,
+  url: URL
+): Promise<Response> {
+  if (url.searchParams.has('household_id')) {
+    return errorResponse("Paramètre 'household_id' non autorisé.", 400);
+  }
+
+  const checkedParsed = parseBooleanParam(url.searchParams.get('checked'), 'checked');
+  if (!checkedParsed.ok) return errorResponse(checkedParsed.error, 400);
+
+  const includeArchivedParsed = parseBooleanParam(
+    url.searchParams.get('include_archived'),
+    'include_archived'
+  );
+  if (!includeArchivedParsed.ok) return errorResponse(includeArchivedParsed.error, 400);
+
+  const includeArchived = includeArchivedParsed.value ?? false;
+  const qParam = url.searchParams.get('q')?.trim();
+
+  let query = admin
+    .from('shopping_items')
+    .select(SHOPPING_ITEM_SELECT)
+    .eq('household_id', householdId);
+
+  if (!includeArchived) {
+    query = query.is('archived_at', null);
+  }
+  if (checkedParsed.value !== undefined) {
+    query = query.eq('checked', checkedParsed.value);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    return errorResponse('Erreur lors de la lecture de la liste de courses.', 500);
+  }
+
+  let items = ((data ?? []) as unknown as ShoppingItemDbRow[]).map(serializeShoppingItem);
+
+  if (qParam) {
+    const needle = qParam.toLowerCase();
+    items = items.filter((item) => {
+      if (item.name.toLowerCase().includes(needle)) return true;
+      if (item.category?.toLowerCase().includes(needle)) return true;
+      if (item.source?.toLowerCase().includes(needle)) return true;
+      return false;
+    });
+  }
+
+  // Sort: unchecked first, then category (null last), then name, then created_at
+  items.sort((a, b) => {
+    if (a.checked !== b.checked) return a.checked ? 1 : -1;
+    const catA = a.category ?? '\uffff';
+    const catB = b.category ?? '\uffff';
+    const catCmp = catA.localeCompare(catB, 'fr');
+    if (catCmp !== 0) return catCmp;
+    const nameCmp = a.name.localeCompare(b.name, 'fr');
+    if (nameCmp !== 0) return nameCmp;
+    return a.created_at.localeCompare(b.created_at);
+  });
+
+  return jsonResponse({ count: items.length, items });
+}
+
+async function handlePostShoppingItems(
+  admin: SupabaseClient,
+  householdId: string,
+  req: Request
+): Promise<Response> {
+  let rawBody: unknown;
+  try {
+    rawBody = await req.json();
+  } catch {
+    return errorResponse('Corps JSON invalide.', 400);
+  }
+
+  const isBulk = Array.isArray(rawBody);
+  const rawItems: unknown[] = isBulk ? rawBody : [rawBody];
+
+  if (rawItems.length === 0) {
+    return errorResponse("La liste d'articles ne peut pas être vide.", 400);
+  }
+  if (rawItems.length > MAX_BULK_RECIPES) {
+    return errorResponse(
+      `Import limité à ${MAX_BULK_RECIPES} articles par requête.`,
+      400
+    );
+  }
+
+  const validated: ValidatedShoppingPost[] = [];
+  const seenExternalIds = new Set<string>();
+  for (let i = 0; i < rawItems.length; i++) {
+    const label = isBulk ? `items[${i}]` : undefined;
+    const res = validateShoppingPost(rawItems[i], label);
+    if (!res.ok) return errorResponse(res.error, 400);
+    if (seenExternalIds.has(res.value.external_id)) {
+      return errorResponse(
+        `Doublon 'external_id' dans la requête : '${res.value.external_id}'.`,
+        400
+      );
+    }
+    seenExternalIds.add(res.value.external_id);
+    validated.push(res.value);
+  }
+
+  const externalIds = validated.map((item) => item.external_id);
+  const { data: existingRows, error: existingError } = await admin
+    .from('shopping_items')
+    .select('id, external_id, archived_at')
+    .eq('household_id', householdId)
+    .in('external_id', externalIds);
+
+  if (existingError) {
+    return errorResponse('Erreur lors de la vérification des articles existants.', 500);
+  }
+
+  const existingByExternalId = new Map<
+    string,
+    { id: string; archived_at: string | null }
+  >();
+  for (const row of existingRows ?? []) {
+    if (typeof row.external_id === 'string') {
+      existingByExternalId.set(row.external_id, {
+        id: row.id as string,
+        archived_at: (row.archived_at as string | null) ?? null,
+      });
+    }
+  }
+
+  const results: Array<{
+    id: string;
+    external_id: string;
+    action: 'created' | 'updated';
+  }> = [];
+  const historyNamesToRecord: string[] = [];
+
+  for (const item of validated) {
+    const dbPayload = {
+      household_id: householdId,
+      external_id: item.external_id,
+      name: item.name,
+      quantity: item.quantity,
+      category: item.category,
+      source: item.source,
+      checked: item.checked,
+      archived_at: null,
+    };
+
+    const existing = existingByExternalId.get(item.external_id);
+    if (existing) {
+      const { data: updated, error: updateError } = await admin
+        .from('shopping_items')
+        .update(dbPayload)
+        .eq('id', existing.id)
+        .eq('household_id', householdId)
+        .select('id')
+        .single();
+
+      if (updateError || !updated) {
+        return errorResponse("Erreur lors de la mise à jour de l'article.", 500);
+      }
+      if (existing.archived_at !== null) {
+        historyNamesToRecord.push(item.name);
+      }
+      results.push({
+        id: updated.id as string,
+        external_id: item.external_id,
+        action: 'updated',
+      });
+    } else {
+      const { data: inserted, error: insertError } = await admin
+        .from('shopping_items')
+        .insert(dbPayload)
+        .select('id')
+        .single();
+
+      if (insertError || !inserted) {
+        return errorResponse("Erreur lors de la création de l'article.", 500);
+      }
+      historyNamesToRecord.push(item.name);
+      results.push({
+        id: inserted.id as string,
+        external_id: item.external_id,
+        action: 'created',
+      });
+    }
+  }
+
+  if (historyNamesToRecord.length > 0) {
+    await recordShoppingHistory(admin, householdId, historyNamesToRecord);
+  }
+
+  return jsonResponse(
+    {
+      ids: results.map((r) => r.id),
+      items: results,
+      count: results.length,
+    },
+    isBulk ? 200 : results[0].action === 'created' ? 201 : 200
+  );
+}
+
+async function handlePatchShoppingItem(
+  admin: SupabaseClient,
+  householdId: string,
+  itemId: string,
+  req: Request
+): Promise<Response> {
+  if (!UUID_REGEX.test(itemId)) {
+    return errorResponse("Identifiant d'article invalide (UUID attendu).", 400);
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await req.json();
+  } catch {
+    return errorResponse('Corps JSON invalide.', 400);
+  }
+
+  const validation = validateShoppingPatch(rawBody);
+  if (!validation.ok) {
+    return errorResponse(validation.error, 400);
+  }
+  const patch = validation.value;
+
+  const { data: existing, error: fetchError } = await admin
+    .from('shopping_items')
+    .select('id, name')
+    .eq('id', itemId)
+    .eq('household_id', householdId)
+    .maybeSingle();
+
+  if (fetchError) {
+    return errorResponse("Erreur lors de la vérification de l'article.", 500);
+  }
+  if (!existing) {
+    return errorResponse('Article introuvable pour ce foyer.', 404);
+  }
+
+  const { data: updatedRow, error: updateError } = await admin
+    .from('shopping_items')
+    .update(patch)
+    .eq('id', itemId)
+    .eq('household_id', householdId)
+    .select(SHOPPING_ITEM_SELECT)
+    .single();
+
+  if (updateError || !updatedRow) {
+    return errorResponse("Erreur lors de la mise à jour de l'article.", 500);
+  }
+
+  if (patch.name !== undefined && patch.name !== (existing.name as string)) {
+    await recordShoppingHistory(admin, householdId, [patch.name]);
+  }
+
+  return jsonResponse({
+    item: serializeShoppingItem(updatedRow as unknown as ShoppingItemDbRow),
+  });
+}
+
+async function handleArchiveCheckedShoppingItems(
+  admin: SupabaseClient,
+  householdId: string
+): Promise<Response> {
+  const { data, error } = await admin
+    .from('shopping_items')
+    .update({ archived_at: new Date().toISOString() })
+    .eq('household_id', householdId)
+    .eq('checked', true)
+    .is('archived_at', null)
+    .select('id');
+
+  if (error) {
+    return errorResponse("Erreur lors de l'archivage des articles cochés.", 500);
+  }
+
+  return jsonResponse({ archived_count: (data ?? []).length });
+}
+
+async function handleGetShoppingHistory(
+  admin: SupabaseClient,
+  householdId: string,
+  url: URL
+): Promise<Response> {
+  if (url.searchParams.has('household_id')) {
+    return errorResponse("Paramètre 'household_id' non autorisé.", 400);
+  }
+
+  const qParam = url.searchParams.get('q')?.trim();
+  const limitRaw = url.searchParams.get('limit')?.trim();
+
+  let limit = 20;
+  if (limitRaw !== undefined && limitRaw !== '') {
+    const parsed = Number(limitRaw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+      return errorResponse("Paramètre 'limit' invalide (entier entre 1 et 100).", 400);
+    }
+    limit = parsed;
+  }
+
+  let query = admin
+    .from('shopping_history')
+    .select('name, use_count, last_used_at')
+    .eq('household_id', householdId)
+    .order('use_count', { ascending: false })
+    .order('last_used_at', { ascending: false });
+
+  if (!qParam) {
+    query = query.limit(limit);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    return errorResponse("Erreur lors de la lecture de l'historique de courses.", 500);
+  }
+
+  let history = (data ?? []).map((row) => ({
+    name: row.name as string,
+    use_count: row.use_count as number,
+    last_used_at: row.last_used_at as string,
+  }));
+
+  if (qParam) {
+    const needle = qParam.toLowerCase();
+    history = history
+      .filter((h) => h.name.toLowerCase().includes(needle))
+      .slice(0, limit);
+  }
+
+  return jsonResponse({ count: history.length, history });
+}
+
+// =============================================================================
+// Auth & Main Router
+// =============================================================================
+
 async function resolveHouseholdFromApiKey(
   admin: SupabaseClient,
   providedApiKey: string
@@ -1170,7 +2474,6 @@ Deno.serve(async (req: Request) => {
   const { householdId, apiKeyId } = auth;
 
   if (apiKeyId) {
-    // Best-effort last_used_at update without blocking the response
     void admin
       .from('household_api_keys')
       .update({ last_used_at: new Date().toISOString() })
@@ -1181,6 +2484,7 @@ Deno.serve(async (req: Request) => {
   const route = normalizeRoute(url.pathname);
 
   try {
+    // Recipes
     if (route.length === 1 && route[0] === 'recipes') {
       if (req.method === 'GET') {
         return await handleGetRecipes(admin, householdId, url);
@@ -1204,9 +2508,77 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    // Meal Plans
+    if (route.length === 1 && route[0] === 'meal-plans') {
+      if (req.method === 'GET') {
+        return await handleGetMealPlans(admin, householdId, url);
+      }
+      if (req.method === 'POST') {
+        return await handlePostMealPlans(admin, householdId, req);
+      }
+      return errorResponse(
+        `Méthode ${req.method} non autorisée sur /meal-plans.`,
+        405
+      );
+    }
+
+    if (route.length === 2 && route[0] === 'meal-plans') {
+      if (req.method === 'PATCH') {
+        return await handlePatchMealPlan(admin, householdId, route[1], req);
+      }
+      return errorResponse(
+        `Méthode ${req.method} non autorisée sur /meal-plans/:id.`,
+        405
+      );
+    }
+
+    // Shopping Items
+    if (route.length === 1 && route[0] === 'shopping-items') {
+      if (req.method === 'GET') {
+        return await handleGetShoppingItems(admin, householdId, url);
+      }
+      if (req.method === 'POST') {
+        return await handlePostShoppingItems(admin, householdId, req);
+      }
+      return errorResponse(
+        `Méthode ${req.method} non autorisée sur /shopping-items.`,
+        405
+      );
+    }
+
+    if (route.length === 2 && route[0] === 'shopping-items' && route[1] === 'archive-checked') {
+      if (req.method === 'POST') {
+        return await handleArchiveCheckedShoppingItems(admin, householdId);
+      }
+      return errorResponse(
+        `Méthode ${req.method} non autorisée sur /shopping-items/archive-checked.`,
+        405
+      );
+    }
+
+    if (route.length === 2 && route[0] === 'shopping-items') {
+      if (req.method === 'PATCH') {
+        return await handlePatchShoppingItem(admin, householdId, route[1], req);
+      }
+      return errorResponse(
+        `Méthode ${req.method} non autorisée sur /shopping-items/:id.`,
+        405
+      );
+    }
+
+    // Shopping History
+    if (route.length === 1 && route[0] === 'shopping-history') {
+      if (req.method === 'GET') {
+        return await handleGetShoppingHistory(admin, householdId, url);
+      }
+      return errorResponse(
+        `Méthode ${req.method} non autorisée sur /shopping-history.`,
+        405
+      );
+    }
+
     return errorResponse('Route introuvable.', 404);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Erreur interne.';
-    return errorResponse(message, 500);
+  } catch {
+    return errorResponse('Erreur interne du serveur.', 500);
   }
 });
