@@ -62,6 +62,13 @@ create table if not exists public.recipes (
   rating int check (rating between 1 and 5),
   accent_color text not null default '#F3E5DC',
   emoji text not null default '🍽️',
+  external_id text,
+  source_url text,
+  source_name text,
+  status text not null default 'a_tester' check (status in ('a_tester', 'favorite', 'archivee', 'a_completer')),
+  season text[] not null default '{}',
+  effort text check (effort is null or effort in ('express', 'semaine', 'plaisir')),
+  notes text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -113,6 +120,10 @@ create index if not exists idx_shopping_history_household_use_count
 
 create index if not exists idx_recipes_household
   on public.recipes (household_id);
+
+create unique index if not exists idx_recipes_household_external_id
+  on public.recipes (household_id, external_id)
+  where external_id is not null;
 
 create index if not exists idx_shopping_items_household
   on public.shopping_items (household_id, checked, created_at desc);

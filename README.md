@@ -43,3 +43,95 @@ VITE_SUPABASE_ANON_KEY=votre-cle-anon
 ```bash
 npm run build
 ```
+
+## Accès Muse API (Cookbook)
+
+L'Edge Function [`supabase/functions/muse-api/index.ts`](supabase/functions/muse-api/index.ts) expose un accès API sécurisé au livre de recettes d'un foyer précis, sans affaiblir les politiques RLS existantes.
+
+### 1. Récupérer l'ID du foyer
+
+Ouvrez l'application → cliquez sur la pilule du foyer en haut à droite (**Foyer & Compte**) → copiez l'**Identifiant du foyer (`MUSE_HOUSEHOLD_ID`)** affiché dans la section *Vos foyers*.
+
+### 2. Configurer les secrets Supabase
+
+Créez une clé secrète forte pour `MUSE_API_KEY` (par exemple avec `openssl rand -hex 32`) puis enregistrez les deux secrets dans Supabase :
+
+```bash
+supabase secrets set \
+  MUSE_API_KEY="<votre-cle-api-secrete>" \
+  MUSE_HOUSEHOLD_ID="<uuid-du-foyer>"
+```
+
+### 3. Déployer la fonction
+
+La configuration `verify_jwt = false` est déclarée dans [`supabase/config.toml`](supabase/config.toml). Déployez la fonction avec :
+
+```bash
+supabase functions deploy muse-api
+```
+
+### 4. Exemples `curl`
+
+Remplacez `<PROJECT_REF>` par la référence de votre projet Supabase et `<MUSE_API_KEY>` par votre clé secrète.
+
+#### Lister les recettes (`GET /recipes`)
+
+Filtres optionnels : `status` (`a_tester`, `favorite`, `archivee`, `a_completer`), `season`, `effort` (`express`, `semaine`, `plaisir`), `q`.
+
+```bash
+curl -sS "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/recipes?status=a_tester&effort=express&q=tomate" \
+  -H "x-api-key: <MUSE_API_KEY>"
+```
+
+#### Importer / mettre à jour une recette (`POST /recipes`)
+
+Accepte un objet recette ou un tableau de recettes pour l'import en masse. L'upsert se fait sur `(household_id, external_id)` et crée automatiquement les tags manquants.
+
+```bash
+curl -sS -X POST "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/recipes" \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: <MUSE_API_KEY>" \
+  -d '{
+    "external_id": "muse-pasta-citron-001",
+    "title": "Pâtes au citron et parmesan",
+    "description": "Un plat express et parfumé pour les soirs de semaine.",
+    "servings": 2,
+    "prep_time": 5,
+    "cook_time": 12,
+    "ingredients": [
+      { "id": "ing-1", "name": "Spaghetti", "quantity": 200, "unit": "g" },
+      { "id": "ing-2", "name": "Citron bio", "quantity": 1, "unit": "" },
+      { "id": "ing-3", "name": "Parmesan râpé", "quantity": 60, "unit": "g" }
+    ],
+    "steps": [
+      "Cuire les pâtes al dente dans une grande casserole d’eau salée.",
+      "Mélanger le zeste, le jus de citron, le parmesan et un peu d’eau de cuisson.",
+      "Enrober les pâtes hors du feu et servir immédiatement."
+    ],
+    "tags": ["Végétarien", "Express", "Italien"],
+    "rating": 5,
+    "emoji": "🍋",
+    "accent_color": "#F6E7B4",
+    "source_url": "https://exemple.fr/recettes/pates-citron",
+    "source_name": "Muse",
+    "status": "favorite",
+    "season": ["printemps", "ete"],
+    "effort": "express",
+    "notes": "Ajouter du poivre noir fraîchement moulu."
+  }'
+```
+
+#### Mettre à jour note, statut, notes ou tags (`PATCH /recipes/:id`)
+
+```bash
+curl -sS -X PATCH "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/recipes/<RECIPE_UUID>" \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: <MUSE_API_KEY>" \
+  -d '{
+    "rating": 5,
+    "status": "favorite",
+    "notes": "Validé à l’unanimité !",
+    "tags": ["Favori", "Express"]
+  }'
+```
+

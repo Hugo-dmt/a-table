@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   Cloud,
+  Copy,
   Crown,
   HardDrive,
   Home,
+  KeyRound,
   LogIn,
   LogOut,
   Mail,
@@ -57,16 +59,30 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
     inviteByEmail,
     revokeInvitation,
     acceptInvitationDemo,
+    showToast,
   } = useApp();
 
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newHouseholdName, setNewHouseholdName] = useState('');
   const [creatingHousehold, setCreatingHousehold] = useState(false);
+  const [copiedHouseholdId, setCopiedHouseholdId] = useState(false);
 
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [inviteSuccess, setInviteSuccess] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
+
+  const handleCopyHouseholdId = async () => {
+    if (!activeHousehold) return;
+    try {
+      await navigator.clipboard.writeText(activeHousehold.id);
+      setCopiedHouseholdId(true);
+      showToast('ID du foyer copié dans le presse-papiers');
+      window.setTimeout(() => setCopiedHouseholdId(false), 2000);
+    } catch {
+      showToast('Sélectionnez et copiez l’ID manuellement');
+    }
+  };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -323,6 +339,26 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
                   Créer
                 </button>
               </form>
+            )}
+            {activeHousehold && (
+              <div className="household-id-box">
+                <span className="household-id-label">
+                  <KeyRound size={12} />
+                  Identifiant du foyer actif (MUSE_HOUSEHOLD_ID)
+                </span>
+                <div className="household-id-row">
+                  <code className="household-id-code">{activeHousehold.id}</code>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-xs household-id-copy-btn"
+                    onClick={() => void handleCopyHouseholdId()}
+                    aria-label="Copier l'identifiant du foyer"
+                  >
+                    {copiedHouseholdId ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedHouseholdId ? 'Copié' : 'Copier'}
+                  </button>
+                </div>
+              </div>
             )}
           </section>
 
