@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../lib/store';
+import { AgentIntegrationSection } from './AgentIntegrationSection';
 
 export interface HouseholdSheetProps {
   open: boolean;
@@ -491,6 +492,9 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
               </div>
             )}
           </section>
+
+          {/* Connecter un agent IA (Muse, Claude, etc.) */}
+          <AgentIntegrationSection />
         </div>
       </div>
     </div>

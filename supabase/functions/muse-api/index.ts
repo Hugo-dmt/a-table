@@ -130,6 +130,16 @@ function errorResponse(message: string, status: number, details?: unknown): Resp
   return jsonResponse(payload, status);
 }
 
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(value)
+  );
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 /**
  * Constant-time string comparison using fixed-length SHA-256 digests so neither
  * length nor prefix timing leaks information about the secret.
@@ -1085,35 +1095,64 @@ async function handlePatchRecipe(
   });
 }
 
+async function resolveHouseholdFromApiKey(
+  admin: SupabaseClient,
+  providedApiKey: string
+): Promise<{ householdId: string; apiKeyId?: string } | null> {
+  // 1. Check per-household API keys (SHA-256 hash stored in public.household_api_keys)
+  const keyHash = await sha256Hex(providedApiKey);
+  const { data: keyRow, error: keyError } = await admin
+    .from('household_api_keys')
+    .select('id, household_id, key_hash')
+    .eq('key_hash', keyHash)
+    .is('revoked_at', null)
+    .maybeSingle();
+
+  if (
+    !keyError &&
+    keyRow &&
+    typeof keyRow.household_id === 'string' &&
+    typeof keyRow.key_hash === 'string' &&
+    (await timingSafeEqual(keyHash, keyRow.key_hash))
+  ) {
+    return {
+      householdId: keyRow.household_id,
+      apiKeyId: keyRow.id as string,
+    };
+  }
+
+  // 2. Fallback to project-level MUSE_API_KEY + MUSE_HOUSEHOLD_ID env secrets
+  const expectedApiKey = Deno.env.get('MUSE_API_KEY');
+  const envHouseholdId = Deno.env.get('MUSE_HOUSEHOLD_ID');
+  if (
+    expectedApiKey &&
+    envHouseholdId &&
+    UUID_REGEX.test(envHouseholdId) &&
+    (await timingSafeEqual(providedApiKey, expectedApiKey))
+  ) {
+    return { householdId: envHouseholdId };
+  }
+
+  return null;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
-  const expectedApiKey = Deno.env.get('MUSE_API_KEY');
-  const householdId = Deno.env.get('MUSE_HOUSEHOLD_ID');
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
   const serviceRoleKey =
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? Deno.env.get('SB_SECRET_KEY');
 
-  if (!expectedApiKey || !householdId || !supabaseUrl || !serviceRoleKey) {
-    return errorResponse(
-      'Configuration serveur incomplète (MUSE_API_KEY ou MUSE_HOUSEHOLD_ID manquant).',
-      500
-    );
+  if (!supabaseUrl || !serviceRoleKey) {
+    return errorResponse('Configuration serveur incomplète.', 500);
   }
 
-  if (!UUID_REGEX.test(householdId)) {
-    return errorResponse('MUSE_HOUSEHOLD_ID invalide (UUID attendu).', 500);
+  const providedApiKey = req.headers.get('x-api-key')?.trim();
+  if (!providedApiKey) {
+    return errorResponse('Clé API manquante (header x-api-key requis).', 401);
   }
-
-  const providedApiKey = req.headers.get('x-api-key');
-  if (!providedApiKey || !(await timingSafeEqual(providedApiKey, expectedApiKey))) {
-    return errorResponse('Clé API manquante ou invalide.', 401);
-  }
-
-  const url = new URL(req.url);
-  const route = normalizeRoute(url.pathname);
 
   // Admin client created only inside this Edge Function with the project secret key
   const admin = createClient(supabaseUrl, serviceRoleKey, {
@@ -1122,6 +1161,24 @@ Deno.serve(async (req: Request) => {
       autoRefreshToken: false,
     },
   });
+
+  const auth = await resolveHouseholdFromApiKey(admin, providedApiKey);
+  if (!auth) {
+    return errorResponse('Clé API invalide ou révoquée.', 401);
+  }
+
+  const { householdId, apiKeyId } = auth;
+
+  if (apiKeyId) {
+    // Best-effort last_used_at update without blocking the response
+    void admin
+      .from('household_api_keys')
+      .update({ last_used_at: new Date().toISOString() })
+      .eq('id', apiKeyId);
+  }
+
+  const url = new URL(req.url);
+  const route = normalizeRoute(url.pathname);
 
   try {
     if (route.length === 1 && route[0] === 'recipes') {
