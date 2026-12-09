@@ -1,11 +1,37 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
+import {
+  aggregateRecipeIngredients,
+  buildDeterministicExternalId,
+  canonicalizeSingleName,
+  compareKey,
+  evaluatePantryAvailability,
+  isAssumedPantryStaple,
+  normalizeIngredientsList,
+  type NormalizedIngredient,
+  type PantryItemLike,
+  type PantryStatus,
+  type RawIngredientLike,
+  type ShoppingAggregationInput,
+  type ShoppingAvailability,
+} from '../_shared/ingredients.ts';
 
 const ALLOWED_STATUSES = ['a_tester', 'favorite', 'archivee', 'a_completer'] as const;
 type RecipeStatus = (typeof ALLOWED_STATUSES)[number];
 
 const ALLOWED_EFFORTS = ['express', 'semaine', 'plaisir'] as const;
 type RecipeEffort = (typeof ALLOWED_EFFORTS)[number];
+
+const ALLOWED_PANTRY_STATUSES: readonly PantryStatus[] = [
+  'dispo',
+  'bientot_fini',
+  'fini',
+];
+
+const ALLOWED_AVAILABILITIES: readonly ShoppingAvailability[] = [
+  'a_acheter',
+  'deja_en_cuisine',
+];
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -40,18 +66,22 @@ const POST_ALLOWED_KEYS = new Set([
   'notes',
 ]);
 
-const INGREDIENT_ALLOWED_KEYS = new Set(['id', 'name', 'quantity', 'unit']);
+const INGREDIENT_ALLOWED_KEYS = new Set([
+  'id',
+  'name',
+  'quantity',
+  'unit',
+  'prep_note',
+  'optional',
+  'alternative_name',
+  'pantry_assumed',
+]);
 
 const PATCH_ALLOWED_KEYS = new Set(['rating', 'status', 'notes', 'tags']);
 
 const MAX_BULK_RECIPES = 200;
 
-interface IngredientInput {
-  id: string;
-  name: string;
-  quantity: number | null;
-  unit: string;
-}
+type IngredientInput = NormalizedIngredient;
 
 interface ValidatedRecipePayload {
   external_id: string | null;
@@ -211,7 +241,7 @@ function validateIngredients(
   if (!Array.isArray(value)) {
     return { ok: false, error: `'ingredients' doit être un tableau.` };
   }
-  const result: IngredientInput[] = [];
+  const rawResult: RawIngredientLike[] = [];
   for (let i = 0; i < value.length; i++) {
     const raw = value[i];
     if (!isPlainObject(raw)) {
@@ -255,24 +285,73 @@ function validateIngredients(
     }
 
     let unit = '';
-    if (raw.unit !== undefined) {
+    if (raw.unit !== undefined && raw.unit !== null) {
       if (typeof raw.unit !== 'string') {
         return {
           ok: false,
-          error: `'ingredients[${i}].unit' doit être une chaîne.`,
+          error: `'ingredients[${i}].unit' doit être une chaîne ou null.`,
         };
       }
       unit = raw.unit.trim();
     }
 
-    result.push({
+    let prep_note: string | null = null;
+    if (raw.prep_note !== undefined && raw.prep_note !== null) {
+      if (typeof raw.prep_note !== 'string') {
+        return {
+          ok: false,
+          error: `'ingredients[${i}].prep_note' doit être une chaîne ou null.`,
+        };
+      }
+      prep_note = raw.prep_note.trim() || null;
+    }
+
+    let optional: boolean | undefined;
+    if (raw.optional !== undefined) {
+      if (typeof raw.optional !== 'boolean') {
+        return {
+          ok: false,
+          error: `'ingredients[${i}].optional' doit être un booléen.`,
+        };
+      }
+      optional = raw.optional;
+    }
+
+    let alternative_name: string | null = null;
+    if (raw.alternative_name !== undefined && raw.alternative_name !== null) {
+      if (typeof raw.alternative_name !== 'string') {
+        return {
+          ok: false,
+          error: `'ingredients[${i}].alternative_name' doit être une chaîne ou null.`,
+        };
+      }
+      alternative_name = raw.alternative_name.trim() || null;
+    }
+
+    let pantry_assumed: boolean | undefined;
+    if (raw.pantry_assumed !== undefined) {
+      if (typeof raw.pantry_assumed !== 'boolean') {
+        return {
+          ok: false,
+          error: `'ingredients[${i}].pantry_assumed' doit être un booléen.`,
+        };
+      }
+      pantry_assumed = raw.pantry_assumed;
+    }
+
+    rawResult.push({
       id,
       name: raw.name.trim(),
       quantity,
       unit,
+      prep_note,
+      optional,
+      alternative_name,
+      pantry_assumed,
     });
   }
-  return { ok: true, value: result };
+
+  return { ok: true, value: normalizeIngredientsList(rawResult) };
 }
 
 function validateRecipeInput(
@@ -1763,25 +1842,556 @@ async function handlePatchMealPlan(
 }
 
 // =============================================================================
+// Pantry ("En cuisine") Endpoints (/pantry, /pantry/:id)
+// =============================================================================
+
+const PANTRY_POST_ALLOWED_KEYS = new Set([
+  'name',
+  'quantity',
+  'unit',
+  'quantity_label',
+  'status',
+  'is_staple',
+]);
+
+const PANTRY_PATCH_ALLOWED_KEYS = new Set([
+  'quantity',
+  'unit',
+  'quantity_label',
+  'status',
+  'is_staple',
+]);
+
+interface PantryItemSummaryRow {
+  id: string;
+  name: string;
+  quantity: number | null;
+  unit: string | null;
+  quantity_label: string | null;
+  status: PantryStatus;
+  last_confirmed_at: string | null;
+}
+
+interface PantryItemDbRow extends PantryItemSummaryRow {
+  household_id: string;
+  is_staple: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ValidatedPantryPost {
+  name: string;
+  quantity: number | null;
+  unit: string | null;
+  quantity_label: string | null;
+  status: PantryStatus;
+  is_staple: boolean;
+}
+
+interface ValidatedPantryPatch {
+  quantity?: number | null;
+  unit?: string | null;
+  quantity_label?: string | null;
+  status?: PantryStatus;
+  is_staple?: boolean;
+}
+
+const PANTRY_ITEM_SELECT =
+  'id, household_id, name, quantity, unit, quantity_label, status, is_staple, last_confirmed_at, created_at, updated_at';
+
+function cleanText(value: string): string {
+  return value.trim().replace(/\s+/g, ' ');
+}
+
+function serializePantryItem(row: PantryItemDbRow) {
+  return {
+    id: row.id,
+    name: row.name,
+    quantity: row.quantity !== null && row.quantity !== undefined ? Number(row.quantity) : null,
+    unit: row.unit ?? null,
+    quantity_label: row.quantity_label ?? null,
+    status: row.status,
+    is_staple: Boolean(row.is_staple),
+    last_confirmed_at: row.last_confirmed_at ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function serializePantrySummary(row: PantryItemSummaryRow | null | undefined) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    quantity: row.quantity !== null && row.quantity !== undefined ? Number(row.quantity) : null,
+    unit: row.unit ?? null,
+    quantity_label: row.quantity_label ?? null,
+    status: row.status,
+    last_confirmed_at: row.last_confirmed_at ?? null,
+  };
+}
+
+async function fetchHouseholdPantryItems(
+  admin: SupabaseClient,
+  householdId: string
+): Promise<PantryItemLike[]> {
+  const { data, error } = await admin
+    .from('pantry_items')
+    .select('id, name, quantity, unit, quantity_label, status, is_staple, last_confirmed_at')
+    .eq('household_id', householdId);
+
+  if (error) {
+    throw new Error('Erreur lors de la lecture du garde-manger.');
+  }
+
+  return (data ?? []).map((row) => ({
+    id: row.id as string,
+    name: row.name as string,
+    quantity:
+      row.quantity !== null && row.quantity !== undefined ? Number(row.quantity) : null,
+    unit: (row.unit as string | null) ?? null,
+    quantity_label: (row.quantity_label as string | null) ?? null,
+    status: row.status as PantryStatus,
+    is_staple: Boolean(row.is_staple),
+    last_confirmed_at: (row.last_confirmed_at as string | null) ?? null,
+  }));
+}
+
+function validatePantryPost(
+  raw: unknown,
+  indexLabel?: string
+): { ok: true; value: ValidatedPantryPost } | { ok: false; error: string } {
+  const prefix = indexLabel ? `${indexLabel}: ` : '';
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: `${prefix}L'élément du garde-manger doit être un objet JSON.` };
+  }
+  for (const key of Object.keys(raw)) {
+    if (!PANTRY_POST_ALLOWED_KEYS.has(key)) {
+      return { ok: false, error: `${prefix}Champ non autorisé '${key}'.` };
+    }
+  }
+  if (typeof raw.name !== 'string' || cleanText(raw.name).length === 0) {
+    return {
+      ok: false,
+      error: `${prefix}'name' est requis et doit être une chaîne non vide.`,
+    };
+  }
+
+  let quantity: number | null = null;
+  if (raw.quantity !== undefined && raw.quantity !== null) {
+    if (typeof raw.quantity !== 'number' || !Number.isFinite(raw.quantity)) {
+      return { ok: false, error: `${prefix}'quantity' doit être un nombre fini ou null.` };
+    }
+    quantity = raw.quantity;
+  }
+
+  let unit: string | null = null;
+  if (raw.unit !== undefined && raw.unit !== null) {
+    if (typeof raw.unit !== 'string') {
+      return { ok: false, error: `${prefix}'unit' doit être une chaîne ou null.` };
+    }
+    const cleaned = cleanText(raw.unit);
+    unit = cleaned.length > 0 ? cleaned : null;
+  }
+
+  let quantity_label: string | null = null;
+  if (raw.quantity_label !== undefined && raw.quantity_label !== null) {
+    if (typeof raw.quantity_label !== 'string') {
+      return { ok: false, error: `${prefix}'quantity_label' doit être une chaîne ou null.` };
+    }
+    const cleaned = cleanText(raw.quantity_label);
+    quantity_label = cleaned.length > 0 ? cleaned : null;
+  }
+
+  let status: PantryStatus = 'dispo';
+  if (raw.status !== undefined) {
+    if (
+      typeof raw.status !== 'string' ||
+      !(ALLOWED_PANTRY_STATUSES as readonly string[]).includes(raw.status)
+    ) {
+      return {
+        ok: false,
+        error: `${prefix}'status' doit être parmi : ${ALLOWED_PANTRY_STATUSES.join(', ')}.`,
+      };
+    }
+    status = raw.status as PantryStatus;
+  }
+
+  let is_staple = true;
+  if (raw.is_staple !== undefined) {
+    if (typeof raw.is_staple !== 'boolean') {
+      return { ok: false, error: `${prefix}'is_staple' doit être un booléen.` };
+    }
+    is_staple = raw.is_staple;
+  }
+
+  const canonical = canonicalizeSingleName(raw.name).canonicalName;
+
+  return {
+    ok: true,
+    value: {
+      name: canonical,
+      quantity,
+      unit,
+      quantity_label,
+      status,
+      is_staple,
+    },
+  };
+}
+
+function validatePantryPatch(
+  raw: unknown
+): { ok: true; value: ValidatedPantryPatch } | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Le corps de la requête doit être un objet JSON.' };
+  }
+  const keys = Object.keys(raw);
+  if (keys.length === 0) {
+    return {
+      ok: false,
+      error: 'Au moins un champ parmi quantity, unit, quantity_label, status ou is_staple est requis.',
+    };
+  }
+  for (const key of keys) {
+    if (!PANTRY_PATCH_ALLOWED_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: `Champ non autorisé '${key}' pour PATCH /pantry/:id.`,
+      };
+    }
+  }
+
+  const out: ValidatedPantryPatch = {};
+
+  if ('quantity' in raw) {
+    if (raw.quantity === null) {
+      out.quantity = null;
+    } else if (typeof raw.quantity === 'number' && Number.isFinite(raw.quantity)) {
+      out.quantity = raw.quantity;
+    } else {
+      return { ok: false, error: `'quantity' doit être un nombre fini ou null.` };
+    }
+  }
+
+  if ('unit' in raw) {
+    if (raw.unit === null) {
+      out.unit = null;
+    } else if (typeof raw.unit === 'string') {
+      const cleaned = cleanText(raw.unit);
+      out.unit = cleaned.length > 0 ? cleaned : null;
+    } else {
+      return { ok: false, error: `'unit' doit être une chaîne ou null.` };
+    }
+  }
+
+  if ('quantity_label' in raw) {
+    if (raw.quantity_label === null) {
+      out.quantity_label = null;
+    } else if (typeof raw.quantity_label === 'string') {
+      const cleaned = cleanText(raw.quantity_label);
+      out.quantity_label = cleaned.length > 0 ? cleaned : null;
+    } else {
+      return { ok: false, error: `'quantity_label' doit être une chaîne ou null.` };
+    }
+  }
+
+  if ('status' in raw) {
+    if (
+      typeof raw.status !== 'string' ||
+      !(ALLOWED_PANTRY_STATUSES as readonly string[]).includes(raw.status)
+    ) {
+      return {
+        ok: false,
+        error: `'status' doit être parmi : ${ALLOWED_PANTRY_STATUSES.join(', ')}.`,
+      };
+    }
+    out.status = raw.status as PantryStatus;
+  }
+
+  if ('is_staple' in raw) {
+    if (typeof raw.is_staple !== 'boolean') {
+      return { ok: false, error: `'is_staple' doit être un booléen.` };
+    }
+    out.is_staple = raw.is_staple;
+  }
+
+  return { ok: true, value: out };
+}
+
+async function handleGetPantry(
+  admin: SupabaseClient,
+  householdId: string,
+  url: URL
+): Promise<Response> {
+  if (url.searchParams.has('household_id')) {
+    return errorResponse("Paramètre 'household_id' non autorisé.", 400);
+  }
+
+  const statusParam = url.searchParams.get('status')?.trim();
+  const qParam = url.searchParams.get('q')?.trim();
+
+  if (
+    statusParam &&
+    !(ALLOWED_PANTRY_STATUSES as readonly string[]).includes(statusParam)
+  ) {
+    return errorResponse(
+      `Paramètre 'status' invalide. Valeurs autorisées : ${ALLOWED_PANTRY_STATUSES.join(', ')}.`,
+      400
+    );
+  }
+
+  let query = admin
+    .from('pantry_items')
+    .select(PANTRY_ITEM_SELECT)
+    .eq('household_id', householdId)
+    .order('name', { ascending: true });
+
+  if (statusParam) {
+    query = query.eq('status', statusParam);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    return errorResponse('Erreur lors de la lecture du garde-manger.', 500);
+  }
+
+  let items = ((data ?? []) as unknown as PantryItemDbRow[]).map(serializePantryItem);
+  if (qParam) {
+    const needle = compareKey(qParam);
+    items = items.filter((item) => compareKey(item.name).includes(needle));
+  }
+
+  return jsonResponse({ count: items.length, items });
+}
+
+async function handlePostPantry(
+  admin: SupabaseClient,
+  householdId: string,
+  req: Request
+): Promise<Response> {
+  let rawBody: unknown;
+  try {
+    rawBody = await req.json();
+  } catch {
+    return errorResponse('Corps JSON invalide.', 400);
+  }
+
+  const isBulk = Array.isArray(rawBody);
+  const rawItems: unknown[] = isBulk ? rawBody : [rawBody];
+
+  if (rawItems.length === 0) {
+    return errorResponse('La liste du garde-manger ne peut pas être vide.', 400);
+  }
+  if (rawItems.length > MAX_BULK_RECIPES) {
+    return errorResponse(
+      `Import limité à ${MAX_BULK_RECIPES} éléments par requête.`,
+      400
+    );
+  }
+
+  const validated: ValidatedPantryPost[] = [];
+  const seenNames = new Set<string>();
+  for (let i = 0; i < rawItems.length; i++) {
+    const label = isBulk ? `pantry[${i}]` : undefined;
+    const res = validatePantryPost(rawItems[i], label);
+    if (!res.ok) return errorResponse(res.error, 400);
+    const key = compareKey(res.value.name);
+    if (seenNames.has(key)) {
+      return errorResponse(
+        `Doublon d'ingrédient dans la requête : '${res.value.name}'.`,
+        400
+      );
+    }
+    seenNames.add(key);
+    validated.push(res.value);
+  }
+
+  const canonicalNames = validated.map((item) => item.name);
+  const { data: existingRows, error: existingError } = await admin
+    .from('pantry_items')
+    .select('id, name')
+    .eq('household_id', householdId)
+    .in('name', canonicalNames);
+
+  if (existingError) {
+    return errorResponse('Erreur lors de la vérification du garde-manger.', 500);
+  }
+
+  const existingByName = new Map<string, string>();
+  for (const row of existingRows ?? []) {
+    existingByName.set(row.name as string, row.id as string);
+  }
+
+  const nowIso = new Date().toISOString();
+  const results: Array<{
+    id: string;
+    name: string;
+    status: PantryStatus;
+    action: 'created' | 'updated';
+  }> = [];
+
+  for (const item of validated) {
+    const dbPayload = {
+      household_id: householdId,
+      name: item.name,
+      quantity: item.quantity,
+      unit: item.unit,
+      quantity_label: item.quantity_label,
+      status: item.status,
+      is_staple: item.is_staple,
+      last_confirmed_at: nowIso,
+    };
+
+    const existingId = existingByName.get(item.name);
+    if (existingId) {
+      const { data: updated, error: updateError } = await admin
+        .from('pantry_items')
+        .update(dbPayload)
+        .eq('id', existingId)
+        .eq('household_id', householdId)
+        .select('id, name, status')
+        .single();
+
+      if (updateError || !updated) {
+        return errorResponse("Erreur lors de la mise à jour de l'élément du garde-manger.", 500);
+      }
+      results.push({
+        id: updated.id as string,
+        name: updated.name as string,
+        status: updated.status as PantryStatus,
+        action: 'updated',
+      });
+    } else {
+      const { data: inserted, error: insertError } = await admin
+        .from('pantry_items')
+        .insert(dbPayload)
+        .select('id, name, status')
+        .single();
+
+      if (insertError || !inserted) {
+        return errorResponse("Erreur lors de l'ajout au garde-manger.", 500);
+      }
+      results.push({
+        id: inserted.id as string,
+        name: inserted.name as string,
+        status: inserted.status as PantryStatus,
+        action: 'created',
+      });
+    }
+  }
+
+  return jsonResponse(
+    {
+      ids: results.map((r) => r.id),
+      items: results,
+      count: results.length,
+    },
+    isBulk ? 200 : results[0].action === 'created' ? 201 : 200
+  );
+}
+
+async function handlePatchPantryItem(
+  admin: SupabaseClient,
+  householdId: string,
+  pantryItemId: string,
+  req: Request
+): Promise<Response> {
+  if (!UUID_REGEX.test(pantryItemId)) {
+    return errorResponse("Identifiant d'élément garde-manger invalide (UUID attendu).", 400);
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await req.json();
+  } catch {
+    return errorResponse('Corps JSON invalide.', 400);
+  }
+
+  const validation = validatePantryPatch(rawBody);
+  if (!validation.ok) {
+    return errorResponse(validation.error, 400);
+  }
+  const patch = validation.value;
+
+  const { data: existing, error: fetchError } = await admin
+    .from('pantry_items')
+    .select('id')
+    .eq('id', pantryItemId)
+    .eq('household_id', householdId)
+    .maybeSingle();
+
+  if (fetchError) {
+    return errorResponse("Erreur lors de la vérification de l'élément.", 500);
+  }
+  if (!existing) {
+    return errorResponse('Élément du garde-manger introuvable pour ce foyer.', 404);
+  }
+
+  const dbUpdate: Record<string, unknown> = {
+    ...patch,
+    last_confirmed_at: new Date().toISOString(),
+  };
+
+  const { data: updatedRow, error: updateError } = await admin
+    .from('pantry_items')
+    .update(dbUpdate)
+    .eq('id', pantryItemId)
+    .eq('household_id', householdId)
+    .select(PANTRY_ITEM_SELECT)
+    .single();
+
+  if (updateError || !updatedRow) {
+    return errorResponse("Erreur lors de la mise à jour de l'élément.", 500);
+  }
+
+  return jsonResponse({
+    item: serializePantryItem(updatedRow as unknown as PantryItemDbRow),
+  });
+}
+
+// =============================================================================
 // Shopping Items & History Endpoints
-// (/shopping-items, /shopping-items/:id, /shopping-items/archive-checked, /shopping-history)
+// (/shopping-items, /shopping-items/:id, /shopping-items/from-recipes,
+//  /shopping-items/archive-checked, /shopping-history)
 // =============================================================================
 
 const SHOPPING_POST_ALLOWED_KEYS = new Set([
   'external_id',
   'name',
+  'canonical_name',
   'quantity',
   'category',
   'source',
+  'prep_notes',
+  'sources',
+  'availability',
+  'needed_quantity',
+  'needed_unit',
+  'forced_to_buy',
   'checked',
 ]);
 
 const SHOPPING_PATCH_ALLOWED_KEYS = new Set([
   'name',
+  'canonical_name',
   'quantity',
   'category',
   'source',
+  'prep_notes',
+  'sources',
+  'availability',
+  'needed_quantity',
+  'needed_unit',
+  'forced_to_buy',
   'checked',
+]);
+
+const FROM_RECIPES_ALLOWED_KEYS = new Set([
+  'recipe_ids',
+  'meal_plan_ids',
+  'week',
+  'servings_overrides',
 ]);
 
 interface ShoppingItemDbRow {
@@ -1789,47 +2399,106 @@ interface ShoppingItemDbRow {
   household_id: string;
   external_id: string | null;
   name: string;
+  canonical_name: string | null;
   quantity: string;
   category: string | null;
   source: string | null;
+  prep_notes: string[] | null;
+  sources: string[] | null;
+  availability: ShoppingAvailability;
+  pantry_item_id: string | null;
+  needed_quantity: number | null;
+  needed_unit: string | null;
+  forced_to_buy: boolean;
   checked: boolean;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  pantry_items?: PantryItemSummaryRow | null;
 }
 
 interface ValidatedShoppingPost {
   external_id: string;
   name: string;
+  canonical_name: string;
   quantity: string;
   category: string | null;
   source: string | null;
+  prep_notes: string[];
+  sources: string[];
+  availability?: ShoppingAvailability;
+  needed_quantity: number | null;
+  needed_unit: string | null;
+  forced_to_buy: boolean;
   checked: boolean;
 }
 
 interface ValidatedShoppingPatch {
   name?: string;
+  canonical_name?: string;
   quantity?: string;
   category?: string | null;
   source?: string | null;
+  prep_notes?: string[];
+  sources?: string[];
+  availability?: ShoppingAvailability;
+  needed_quantity?: number | null;
+  needed_unit?: string | null;
+  forced_to_buy?: boolean;
   checked?: boolean;
 }
 
-const SHOPPING_ITEM_SELECT =
-  'id, household_id, external_id, name, quantity, category, source, checked, archived_at, created_at, updated_at';
-
-function cleanText(value: string): string {
-  return value.trim().replace(/\s+/g, ' ');
-}
+const SHOPPING_ITEM_SELECT = `
+  id,
+  household_id,
+  external_id,
+  name,
+  canonical_name,
+  quantity,
+  category,
+  source,
+  prep_notes,
+  sources,
+  availability,
+  pantry_item_id,
+  needed_quantity,
+  needed_unit,
+  forced_to_buy,
+  checked,
+  archived_at,
+  created_at,
+  updated_at,
+  pantry_items (
+    id,
+    name,
+    quantity,
+    unit,
+    quantity_label,
+    status,
+    last_confirmed_at
+  )
+`;
 
 function serializeShoppingItem(row: ShoppingItemDbRow) {
   return {
     id: row.id,
     external_id: row.external_id,
     name: row.name,
+    canonical_name: row.canonical_name ?? canonicalizeSingleName(row.name).canonicalName,
     quantity: row.quantity ?? '',
     category: row.category ?? null,
     source: row.source ?? null,
+    prep_notes: Array.isArray(row.prep_notes) ? row.prep_notes : [],
+    sources: Array.isArray(row.sources) ? row.sources : [],
+    availability: row.availability ?? 'a_acheter',
+    needed_quantity:
+      row.needed_quantity !== null && row.needed_quantity !== undefined
+        ? Number(row.needed_quantity)
+        : null,
+    needed_unit: row.needed_unit ?? null,
+    forced_to_buy: Boolean(row.forced_to_buy),
+    pantry_item_id: row.pantry_item_id ?? null,
+    pantry: serializePantrySummary(row.pantry_items),
     checked: Boolean(row.checked),
     archived_at: row.archived_at ?? null,
     created_at: row.created_at,
@@ -1874,6 +2543,20 @@ function validateShoppingPost(
     };
   }
 
+  const nameCleaned = cleanText(raw.name);
+  const nameCanon = canonicalizeSingleName(nameCleaned);
+
+  let canonical_name = nameCanon.canonicalName;
+  if (raw.canonical_name !== undefined && raw.canonical_name !== null) {
+    if (typeof raw.canonical_name !== 'string' || cleanText(raw.canonical_name).length === 0) {
+      return {
+        ok: false,
+        error: `${prefix}'canonical_name' doit être une chaîne non vide ou null.`,
+      };
+    }
+    canonical_name = canonicalizeSingleName(raw.canonical_name).canonicalName;
+  }
+
   let quantity = '';
   if (raw.quantity !== undefined && raw.quantity !== null) {
     if (typeof raw.quantity !== 'string') {
@@ -1900,6 +2583,59 @@ function validateShoppingPost(
     source = cleaned.length > 0 ? cleaned : null;
   }
 
+  let prep_notes: string[] = nameCanon.prepNote ? [nameCanon.prepNote] : [];
+  if (raw.prep_notes !== undefined) {
+    const prepRes = validateStringArray(raw.prep_notes, 'prep_notes', { deduplicate: true });
+    if (!prepRes.ok) return { ok: false, error: `${prefix}${prepRes.error}` };
+    prep_notes = prepRes.value;
+  }
+
+  let sources: string[] = source ? [source] : [];
+  if (raw.sources !== undefined) {
+    const srcRes = validateStringArray(raw.sources, 'sources', { deduplicate: true });
+    if (!srcRes.ok) return { ok: false, error: `${prefix}${srcRes.error}` };
+    sources = srcRes.value;
+  }
+
+  let availability: ShoppingAvailability | undefined;
+  if (raw.availability !== undefined) {
+    if (
+      typeof raw.availability !== 'string' ||
+      !(ALLOWED_AVAILABILITIES as readonly string[]).includes(raw.availability)
+    ) {
+      return {
+        ok: false,
+        error: `${prefix}'availability' doit être parmi : ${ALLOWED_AVAILABILITIES.join(', ')}.`,
+      };
+    }
+    availability = raw.availability as ShoppingAvailability;
+  }
+
+  let needed_quantity: number | null = null;
+  if (raw.needed_quantity !== undefined && raw.needed_quantity !== null) {
+    if (typeof raw.needed_quantity !== 'number' || !Number.isFinite(raw.needed_quantity)) {
+      return { ok: false, error: `${prefix}'needed_quantity' doit être un nombre fini ou null.` };
+    }
+    needed_quantity = raw.needed_quantity;
+  }
+
+  let needed_unit: string | null = null;
+  if (raw.needed_unit !== undefined && raw.needed_unit !== null) {
+    if (typeof raw.needed_unit !== 'string') {
+      return { ok: false, error: `${prefix}'needed_unit' doit être une chaîne ou null.` };
+    }
+    const cleaned = cleanText(raw.needed_unit);
+    needed_unit = cleaned.length > 0 ? cleaned : null;
+  }
+
+  let forced_to_buy = false;
+  if (raw.forced_to_buy !== undefined) {
+    if (typeof raw.forced_to_buy !== 'boolean') {
+      return { ok: false, error: `${prefix}'forced_to_buy' doit être un booléen.` };
+    }
+    forced_to_buy = raw.forced_to_buy;
+  }
+
   let checked = false;
   if (raw.checked !== undefined) {
     if (typeof raw.checked !== 'boolean') {
@@ -1912,10 +2648,17 @@ function validateShoppingPost(
     ok: true,
     value: {
       external_id: raw.external_id.trim(),
-      name: cleanText(raw.name),
+      name: nameCleaned,
+      canonical_name,
       quantity,
       category,
       source,
+      prep_notes,
+      sources,
+      availability,
+      needed_quantity,
+      needed_unit,
+      forced_to_buy,
       checked,
     },
   };
@@ -1931,7 +2674,8 @@ function validateShoppingPatch(
   if (keys.length === 0) {
     return {
       ok: false,
-      error: 'Au moins un champ parmi name, quantity, category, source ou checked est requis.',
+      error:
+        'Au moins un champ autorisé est requis (name, canonical_name, quantity, category, source, prep_notes, sources, availability, needed_quantity, needed_unit, forced_to_buy, checked).',
     };
   }
   for (const key of keys) {
@@ -1950,6 +2694,13 @@ function validateShoppingPatch(
       return { ok: false, error: `'name' doit être une chaîne non vide.` };
     }
     out.name = cleanText(raw.name);
+  }
+
+  if ('canonical_name' in raw) {
+    if (typeof raw.canonical_name !== 'string' || cleanText(raw.canonical_name).length === 0) {
+      return { ok: false, error: `'canonical_name' doit être une chaîne non vide.` };
+    }
+    out.canonical_name = canonicalizeSingleName(raw.canonical_name).canonicalName;
   }
 
   if ('quantity' in raw) {
@@ -1982,6 +2733,59 @@ function validateShoppingPatch(
     } else {
       return { ok: false, error: `'source' doit être une chaîne ou null.` };
     }
+  }
+
+  if ('prep_notes' in raw) {
+    const prepRes = validateStringArray(raw.prep_notes, 'prep_notes', { deduplicate: true });
+    if (!prepRes.ok) return { ok: false, error: prepRes.error };
+    out.prep_notes = prepRes.value;
+  }
+
+  if ('sources' in raw) {
+    const srcRes = validateStringArray(raw.sources, 'sources', { deduplicate: true });
+    if (!srcRes.ok) return { ok: false, error: srcRes.error };
+    out.sources = srcRes.value;
+  }
+
+  if ('availability' in raw) {
+    if (
+      typeof raw.availability !== 'string' ||
+      !(ALLOWED_AVAILABILITIES as readonly string[]).includes(raw.availability)
+    ) {
+      return {
+        ok: false,
+        error: `'availability' doit être parmi : ${ALLOWED_AVAILABILITIES.join(', ')}.`,
+      };
+    }
+    out.availability = raw.availability as ShoppingAvailability;
+  }
+
+  if ('needed_quantity' in raw) {
+    if (raw.needed_quantity === null) {
+      out.needed_quantity = null;
+    } else if (typeof raw.needed_quantity === 'number' && Number.isFinite(raw.needed_quantity)) {
+      out.needed_quantity = raw.needed_quantity;
+    } else {
+      return { ok: false, error: `'needed_quantity' doit être un nombre fini ou null.` };
+    }
+  }
+
+  if ('needed_unit' in raw) {
+    if (raw.needed_unit === null) {
+      out.needed_unit = null;
+    } else if (typeof raw.needed_unit === 'string') {
+      const cleaned = cleanText(raw.needed_unit);
+      out.needed_unit = cleaned.length > 0 ? cleaned : null;
+    } else {
+      return { ok: false, error: `'needed_unit' doit être une chaîne ou null.` };
+    }
+  }
+
+  if ('forced_to_buy' in raw) {
+    if (typeof raw.forced_to_buy !== 'boolean') {
+      return { ok: false, error: `'forced_to_buy' doit être un booléen.` };
+    }
+    out.forced_to_buy = raw.forced_to_buy;
   }
 
   if ('checked' in raw) {
@@ -2080,6 +2884,17 @@ async function handleGetShoppingItems(
   );
   if (!includeArchivedParsed.ok) return errorResponse(includeArchivedParsed.error, 400);
 
+  const availabilityParam = url.searchParams.get('availability')?.trim();
+  if (
+    availabilityParam &&
+    !(ALLOWED_AVAILABILITIES as readonly string[]).includes(availabilityParam)
+  ) {
+    return errorResponse(
+      `Paramètre 'availability' invalide. Valeurs autorisées : ${ALLOWED_AVAILABILITIES.join(', ')}.`,
+      400
+    );
+  }
+
   const includeArchived = includeArchivedParsed.value ?? false;
   const qParam = url.searchParams.get('q')?.trim();
 
@@ -2094,6 +2909,9 @@ async function handleGetShoppingItems(
   if (checkedParsed.value !== undefined) {
     query = query.eq('checked', checkedParsed.value);
   }
+  if (availabilityParam) {
+    query = query.eq('availability', availabilityParam);
+  }
 
   const { data, error } = await query;
   if (error) {
@@ -2106,8 +2924,10 @@ async function handleGetShoppingItems(
     const needle = qParam.toLowerCase();
     items = items.filter((item) => {
       if (item.name.toLowerCase().includes(needle)) return true;
+      if (item.canonical_name.toLowerCase().includes(needle)) return true;
       if (item.category?.toLowerCase().includes(needle)) return true;
       if (item.source?.toLowerCase().includes(needle)) return true;
+      if (item.sources.some((s) => s.toLowerCase().includes(needle))) return true;
       return false;
     });
   }
@@ -2168,6 +2988,8 @@ async function handlePostShoppingItems(
     validated.push(res.value);
   }
 
+  const pantryItems = await fetchHouseholdPantryItems(admin, householdId);
+
   const externalIds = validated.map((item) => item.external_id);
   const { data: existingRows, error: existingError } = await admin
     .from('shopping_items')
@@ -2195,18 +3017,40 @@ async function handlePostShoppingItems(
   const results: Array<{
     id: string;
     external_id: string;
+    availability: ShoppingAvailability;
     action: 'created' | 'updated';
   }> = [];
   const historyNamesToRecord: string[] = [];
 
   for (const item of validated) {
+    const pantryEval = evaluatePantryAvailability(
+      item.canonical_name,
+      isAssumedPantryStaple(item.canonical_name),
+      pantryItems
+    );
+
+    const resolvedAvailability: ShoppingAvailability =
+      item.availability !== undefined
+        ? item.availability
+        : item.forced_to_buy
+          ? 'a_acheter'
+          : pantryEval.availability;
+
     const dbPayload = {
       household_id: householdId,
       external_id: item.external_id,
       name: item.name,
+      canonical_name: item.canonical_name,
       quantity: item.quantity,
       category: item.category,
-      source: item.source,
+      source: item.source ?? (item.sources[0] ?? null),
+      prep_notes: item.prep_notes,
+      sources: item.sources,
+      availability: resolvedAvailability,
+      pantry_item_id: pantryEval.pantryItemId,
+      needed_quantity: item.needed_quantity,
+      needed_unit: item.needed_unit,
+      forced_to_buy: item.forced_to_buy,
       checked: item.checked,
       archived_at: null,
     };
@@ -2230,6 +3074,7 @@ async function handlePostShoppingItems(
       results.push({
         id: updated.id as string,
         external_id: item.external_id,
+        availability: resolvedAvailability,
         action: 'updated',
       });
     } else {
@@ -2246,6 +3091,7 @@ async function handlePostShoppingItems(
       results.push({
         id: inserted.id as string,
         external_id: item.external_id,
+        availability: resolvedAvailability,
         action: 'created',
       });
     }
@@ -2263,6 +3109,365 @@ async function handlePostShoppingItems(
     },
     isBulk ? 200 : results[0].action === 'created' ? 201 : 200
   );
+}
+
+async function handlePostShoppingItemsFromRecipes(
+  admin: SupabaseClient,
+  householdId: string,
+  req: Request
+): Promise<Response> {
+  let rawBody: unknown;
+  try {
+    rawBody = await req.json();
+  } catch {
+    return errorResponse('Corps JSON invalide.', 400);
+  }
+
+  if (!isPlainObject(rawBody)) {
+    return errorResponse('Le corps de la requête doit être un objet JSON.', 400);
+  }
+
+  for (const key of Object.keys(rawBody)) {
+    if (!FROM_RECIPES_ALLOWED_KEYS.has(key)) {
+      return errorResponse(`Champ non autorisé '${key}'.`, 400);
+    }
+  }
+
+  let recipeIds: string[] | undefined;
+  if (rawBody.recipe_ids !== undefined) {
+    if (!Array.isArray(rawBody.recipe_ids) || rawBody.recipe_ids.length === 0) {
+      return errorResponse("'recipe_ids' doit être un tableau non vide d'UUID.", 400);
+    }
+    const dedup = new Set<string>();
+    for (let i = 0; i < rawBody.recipe_ids.length; i++) {
+      const id = rawBody.recipe_ids[i];
+      if (typeof id !== 'string' || !UUID_REGEX.test(id)) {
+        return errorResponse(`'recipe_ids[${i}]' doit être un UUID valide.`, 400);
+      }
+      dedup.add(id);
+    }
+    recipeIds = Array.from(dedup);
+  }
+
+  let mealPlanIds: string[] | undefined;
+  if (rawBody.meal_plan_ids !== undefined) {
+    if (!Array.isArray(rawBody.meal_plan_ids) || rawBody.meal_plan_ids.length === 0) {
+      return errorResponse("'meal_plan_ids' doit être un tableau non vide d'UUID.", 400);
+    }
+    const dedup = new Set<string>();
+    for (let i = 0; i < rawBody.meal_plan_ids.length; i++) {
+      const id = rawBody.meal_plan_ids[i];
+      if (typeof id !== 'string' || !UUID_REGEX.test(id)) {
+        return errorResponse(`'meal_plan_ids[${i}]' doit être un UUID valide.`, 400);
+      }
+      dedup.add(id);
+    }
+    mealPlanIds = Array.from(dedup);
+  }
+
+  if (recipeIds && mealPlanIds) {
+    return errorResponse(
+      "Utilisez soit 'recipe_ids', soit 'meal_plan_ids', mais pas les deux.",
+      400
+    );
+  }
+
+  let weekBounds: { from: string; to: string; week: string } | null = null;
+  if (rawBody.week !== undefined && rawBody.week !== null) {
+    if (typeof rawBody.week !== 'string') {
+      return errorResponse("'week' doit être une chaîne au format YYYY-Www.", 400);
+    }
+    weekBounds = getIsoWeekBounds(rawBody.week.trim());
+    if (!weekBounds) {
+      return errorResponse(
+        "Paramètre 'week' invalide (format attendu : YYYY-Www, ex. 2026-W51).",
+        400
+      );
+    }
+  }
+
+  if (!recipeIds && !mealPlanIds && !weekBounds) {
+    return errorResponse(
+      "Au moins 'recipe_ids', 'meal_plan_ids' ou 'week' doit être fourni.",
+      400
+    );
+  }
+
+  const servingsOverrides: Record<string, number> = {};
+  if (rawBody.servings_overrides !== undefined && rawBody.servings_overrides !== null) {
+    if (!isPlainObject(rawBody.servings_overrides)) {
+      return errorResponse("'servings_overrides' doit être un objet { id: entier > 0 }.", 400);
+    }
+    for (const [k, v] of Object.entries(rawBody.servings_overrides)) {
+      if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0) {
+        return errorResponse(
+          `'servings_overrides[${k}]' doit être un entier strictement positif.`,
+          400
+        );
+      }
+      servingsOverrides[k] = v;
+    }
+  }
+
+  const aggregationInputs: ShoppingAggregationInput[] = [];
+  let scopeTag: string;
+
+  if (recipeIds) {
+    const { data: recipes, error: recipesError } = await admin
+      .from('recipes')
+      .select('id, title, servings, ingredients')
+      .eq('household_id', householdId)
+      .in('id', recipeIds);
+
+    if (recipesError) {
+      return errorResponse('Erreur lors de la lecture des recettes.', 500);
+    }
+
+    const recipeMap = new Map<
+      string,
+      { id: string; title: string; servings: number; ingredients: RawIngredientLike[] }
+    >();
+    for (const r of recipes ?? []) {
+      recipeMap.set(r.id as string, {
+        id: r.id as string,
+        title: r.title as string,
+        servings: (r.servings as number) || 2,
+        ingredients: Array.isArray(r.ingredients) ? (r.ingredients as RawIngredientLike[]) : [],
+      });
+    }
+
+    const missingId = recipeIds.find((id) => !recipeMap.has(id));
+    if (missingId) {
+      return errorResponse(`Recette introuvable pour ce foyer : ${missingId}.`, 404);
+    }
+
+    for (const id of recipeIds) {
+      const rec = recipeMap.get(id)!;
+      const targetServings = servingsOverrides[rec.id] ?? rec.servings;
+      const scaleFactor = rec.servings > 0 ? targetServings / rec.servings : 1;
+      for (const ing of rec.ingredients) {
+        aggregationInputs.push({
+          ingredient: ing,
+          sourceLabel: rec.title,
+          scaleFactor,
+        });
+      }
+    }
+
+    if (weekBounds) {
+      scopeTag = weekBounds.week;
+    } else {
+      const hash = await sha256Hex([...recipeIds].sort().join(','));
+      scopeTag = `recipes-${hash.slice(0, 12)}`;
+    }
+  } else {
+    let mpQuery = admin
+      .from('meal_plans')
+      .select(
+        `
+        id,
+        servings_override,
+        recipes (
+          id,
+          title,
+          servings,
+          ingredients
+        )
+      `
+      )
+      .eq('household_id', householdId);
+
+    if (mealPlanIds) {
+      mpQuery = mpQuery.in('id', mealPlanIds);
+    } else if (weekBounds) {
+      mpQuery = mpQuery
+        .gte('planned_date', weekBounds.from)
+        .lte('planned_date', weekBounds.to);
+    }
+
+    const { data: mealPlans, error: mpError } = await mpQuery;
+    if (mpError) {
+      return errorResponse('Erreur lors de la lecture du calendrier.', 500);
+    }
+
+    const rows = (mealPlans ?? []) as unknown as Array<{
+      id: string;
+      servings_override: number | null;
+      recipes: {
+        id: string;
+        title: string;
+        servings: number;
+        ingredients: RawIngredientLike[];
+      } | null;
+    }>;
+
+    if (mealPlanIds) {
+      const foundSet = new Set(rows.map((r) => r.id));
+      const missingMp = mealPlanIds.find((id) => !foundSet.has(id));
+      if (missingMp) {
+        return errorResponse(`Entrée calendrier introuvable pour ce foyer : ${missingMp}.`, 404);
+      }
+    }
+
+    for (const mp of rows) {
+      const rec = mp.recipes;
+      if (!rec) continue;
+      const baseServings = rec.servings || 2;
+      const targetServings =
+        servingsOverrides[mp.id] ??
+        servingsOverrides[rec.id] ??
+        mp.servings_override ??
+        baseServings;
+      const scaleFactor = baseServings > 0 ? targetServings / baseServings : 1;
+      const ingredients = Array.isArray(rec.ingredients) ? rec.ingredients : [];
+      for (const ing of ingredients) {
+        aggregationInputs.push({
+          ingredient: ing,
+          sourceLabel: rec.title,
+          scaleFactor,
+        });
+      }
+    }
+
+    if (weekBounds) {
+      scopeTag = weekBounds.week;
+    } else {
+      const hash = await sha256Hex([...(mealPlanIds ?? [])].sort().join(','));
+      scopeTag = `plans-${hash.slice(0, 12)}`;
+    }
+  }
+
+  const pantryItems = await fetchHouseholdPantryItems(admin, householdId);
+  const aggregated = aggregateRecipeIngredients(aggregationInputs, pantryItems);
+
+  // Detect canonical_name collisions across incompatible unit groups so external_ids stay unique
+  const nameCounts = new Map<string, number>();
+  for (const line of aggregated) {
+    nameCounts.set(line.compare_key, (nameCounts.get(line.compare_key) ?? 0) + 1);
+  }
+
+  const linesWithExternalId = aggregated.map((line) => {
+    const needsUnitSuffix = (nameCounts.get(line.compare_key) ?? 0) > 1;
+    const external_id = buildDeterministicExternalId(
+      scopeTag,
+      line.canonical_name,
+      needsUnitSuffix ? line.unit_group : undefined
+    );
+    return { line, external_id };
+  });
+
+  const externalIds = linesWithExternalId.map((x) => x.external_id);
+  const existingByExternalId = new Map<
+    string,
+    { id: string; archived_at: string | null; forced_to_buy: boolean }
+  >();
+
+  if (externalIds.length > 0) {
+    const { data: existingRows, error: existingError } = await admin
+      .from('shopping_items')
+      .select('id, external_id, archived_at, forced_to_buy')
+      .eq('household_id', householdId)
+      .in('external_id', externalIds);
+
+    if (existingError) {
+      return errorResponse('Erreur lors de la vérification des articles existants.', 500);
+    }
+
+    for (const row of existingRows ?? []) {
+      if (typeof row.external_id === 'string') {
+        existingByExternalId.set(row.external_id, {
+          id: row.id as string,
+          archived_at: (row.archived_at as string | null) ?? null,
+          forced_to_buy: Boolean(row.forced_to_buy),
+        });
+      }
+    }
+  }
+
+  let created = 0;
+  let updated = 0;
+  const savedRows: ShoppingItemDbRow[] = [];
+  const historyNamesToRecord: string[] = [];
+
+  for (const { line, external_id } of linesWithExternalId) {
+    const existing = existingByExternalId.get(external_id);
+    const keepForced = Boolean(existing?.forced_to_buy);
+    const resolvedAvailability: ShoppingAvailability = keepForced
+      ? 'a_acheter'
+      : line.availability;
+
+    const dbPayload = {
+      household_id: householdId,
+      external_id,
+      name: line.name,
+      canonical_name: line.canonical_name,
+      quantity: line.quantity,
+      category: line.category,
+      source: line.sources[0] ?? null,
+      prep_notes: line.prep_notes,
+      sources: line.sources,
+      availability: resolvedAvailability,
+      pantry_item_id: line.pantry_item_id,
+      needed_quantity: line.needed_quantity,
+      needed_unit: line.needed_unit,
+      forced_to_buy: keepForced,
+      archived_at: null,
+    };
+
+    if (existing) {
+      const { data: updatedRow, error: updateError } = await admin
+        .from('shopping_items')
+        .update(dbPayload)
+        .eq('id', existing.id)
+        .eq('household_id', householdId)
+        .select(SHOPPING_ITEM_SELECT)
+        .single();
+
+      if (updateError || !updatedRow) {
+        return errorResponse("Erreur lors de la mise à jour de l'article.", 500);
+      }
+      if (existing.archived_at !== null) {
+        historyNamesToRecord.push(line.name);
+      }
+      updated += 1;
+      savedRows.push(updatedRow as unknown as ShoppingItemDbRow);
+    } else {
+      const { data: insertedRow, error: insertError } = await admin
+        .from('shopping_items')
+        .insert({ ...dbPayload, checked: false })
+        .select(SHOPPING_ITEM_SELECT)
+        .single();
+
+      if (insertError || !insertedRow) {
+        return errorResponse("Erreur lors de la création de l'article.", 500);
+      }
+      created += 1;
+      historyNamesToRecord.push(line.name);
+      savedRows.push(insertedRow as unknown as ShoppingItemDbRow);
+    }
+  }
+
+  if (historyNamesToRecord.length > 0) {
+    await recordShoppingHistory(admin, householdId, historyNamesToRecord);
+  }
+
+  const serializedItems = savedRows.map(serializeShoppingItem);
+  const aAcheterCount = serializedItems.filter((i) => i.availability === 'a_acheter').length;
+  const dejaEnCuisineCount = serializedItems.filter(
+    (i) => i.availability === 'deja_en_cuisine'
+  ).length;
+
+  return jsonResponse({
+    scope: scopeTag,
+    counts: {
+      a_acheter: aAcheterCount,
+      deja_en_cuisine: dejaEnCuisineCount,
+      total: serializedItems.length,
+    },
+    created,
+    updated,
+    items: serializedItems,
+  });
 }
 
 async function handlePatchShoppingItem(
@@ -2532,6 +3737,30 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    // Pantry ("En cuisine")
+    if (route.length === 1 && route[0] === 'pantry') {
+      if (req.method === 'GET') {
+        return await handleGetPantry(admin, householdId, url);
+      }
+      if (req.method === 'POST') {
+        return await handlePostPantry(admin, householdId, req);
+      }
+      return errorResponse(
+        `Méthode ${req.method} non autorisée sur /pantry.`,
+        405
+      );
+    }
+
+    if (route.length === 2 && route[0] === 'pantry') {
+      if (req.method === 'PATCH') {
+        return await handlePatchPantryItem(admin, householdId, route[1], req);
+      }
+      return errorResponse(
+        `Méthode ${req.method} non autorisée sur /pantry/:id.`,
+        405
+      );
+    }
+
     // Shopping Items
     if (route.length === 1 && route[0] === 'shopping-items') {
       if (req.method === 'GET') {
@@ -2542,6 +3771,16 @@ Deno.serve(async (req: Request) => {
       }
       return errorResponse(
         `Méthode ${req.method} non autorisée sur /shopping-items.`,
+        405
+      );
+    }
+
+    if (route.length === 2 && route[0] === 'shopping-items' && route[1] === 'from-recipes') {
+      if (req.method === 'POST') {
+        return await handlePostShoppingItemsFromRecipes(admin, householdId, req);
+      }
+      return errorResponse(
+        `Méthode ${req.method} non autorisée sur /shopping-items/from-recipes.`,
         405
       );
     }

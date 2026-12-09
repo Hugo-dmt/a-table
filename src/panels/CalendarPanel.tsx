@@ -56,7 +56,7 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
     addMealPlan,
     moveMealPlan,
     removeMealPlan,
-    addRecipeIngredientsToShopping,
+    addRecipesToShopping,
     showToast,
   } = useApp();
 
@@ -201,19 +201,33 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
     if (weekEntries.length === 0 || addingWeekShopping) return;
     setAddingWeekShopping(true);
     try {
-      let totalAdded = 0;
+      const sources: Array<{ recipe: Recipe; targetServings: number }> = [];
       for (const entry of weekEntries) {
         const recipe = recipeMap.get(entry.recipeId);
         if (!recipe) continue;
-        const servings = entry.servingsOverride ?? recipe.servings;
-        const count = await addRecipeIngredientsToShopping(recipe, servings);
-        totalAdded += count;
+        sources.push({
+          recipe,
+          targetServings: entry.servingsOverride ?? recipe.servings,
+        });
       }
-      if (totalAdded > 0) {
+      if (sources.length === 0) return;
+
+      const result = await addRecipesToShopping(sources);
+      if (result.toBuyCount > 0 && result.inPantryCount > 0) {
         showToast(
-          totalAdded === 1
+          `${result.toBuyCount} à acheter · ${result.inPantryCount} déjà en cuisine`
+        );
+      } else if (result.toBuyCount > 0) {
+        showToast(
+          result.toBuyCount === 1
             ? '1 ingrédient ajouté aux courses'
-            : `${totalAdded} ingrédients ajoutés aux courses`
+            : `${result.toBuyCount} ingrédients ajoutés aux courses`
+        );
+      } else if (result.inPantryCount > 0) {
+        showToast(
+          result.inPantryCount === 1
+            ? '1 ingrédient déjà en cuisine'
+            : `${result.inPantryCount} ingrédients déjà en cuisine`
         );
       } else {
         showToast('Tous les ingrédients sont déjà dans la liste');

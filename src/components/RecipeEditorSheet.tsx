@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Plus, Trash2, X } from 'lucide-react';
 import { useApp } from '../lib/store';
+import { normalizeIngredientsList } from '../lib/ingredients';
 import type { Ingredient, Recipe } from '../types';
 
 export interface RecipeEditorSheetProps {
@@ -53,12 +54,12 @@ const COMMON_UNITS = [
   'ml',
   'cl',
   'L',
-  'c.à.s',
-  'c.à.c',
-  'pcs',
+  'c. à s.',
+  'c. à c.',
+  'pièces',
   'tranches',
   'gousses',
-  'pincée',
+  'pincées',
   'au goût',
 ];
 
@@ -67,6 +68,10 @@ interface IngredientDraft {
   quantityStr: string;
   unit: string;
   name: string;
+  prepNote: string;
+  optional: boolean;
+  alternativeName: string;
+  pantryAssumed?: boolean;
 }
 
 function makeTempId(prefix: string): string {
@@ -74,7 +79,15 @@ function makeTempId(prefix: string): string {
 }
 
 function emptyIngredient(): IngredientDraft {
-  return { id: makeTempId('ing'), quantityStr: '', unit: 'g', name: '' };
+  return {
+    id: makeTempId('ing'),
+    quantityStr: '',
+    unit: 'g',
+    name: '',
+    prepNote: '',
+    optional: false,
+    alternativeName: '',
+  };
 }
 
 export function RecipeEditorSheet({
@@ -131,6 +144,10 @@ function RecipeEditorForm({
           quantityStr: ing.quantity === null ? '' : String(ing.quantity),
           unit: ing.unit,
           name: ing.name,
+          prepNote: ing.prep_note ?? '',
+          optional: Boolean(ing.optional),
+          alternativeName: ing.alternative_name ?? '',
+          pantryAssumed: ing.pantry_assumed,
         }))
       : [emptyIngredient()]
   );
@@ -186,10 +203,10 @@ function RecipeEditorForm({
     }
   };
 
-  const updateIngredient = (
+  const updateIngredient = <K extends keyof Omit<IngredientDraft, 'id'>>(
     id: string,
-    field: keyof Omit<IngredientDraft, 'id'>,
-    value: string
+    field: K,
+    value: IngredientDraft[K]
   ) => {
     setIngredients((prev) =>
       prev.map((row) => (row.id === id ? { ...row, [field]: value } : row))
@@ -223,7 +240,7 @@ function RecipeEditorForm({
     setError(null);
     setSaving(true);
 
-    const parsedIngredients: Ingredient[] = ingredients
+    const rawIngredients = ingredients
       .filter((row) => row.name.trim().length > 0)
       .map((row) => {
         const normalizedQty = row.quantityStr.trim().replace(',', '.');
@@ -235,8 +252,15 @@ function RecipeEditorForm({
           quantity:
             parsedNum !== null && !Number.isNaN(parsedNum) ? parsedNum : null,
           unit: row.unit.trim(),
+          prep_note: row.prepNote.trim() || null,
+          optional: row.optional,
+          alternative_name: row.alternativeName.trim() || null,
+          pantry_assumed: row.pantryAssumed,
         };
       });
+
+    const parsedIngredients: Ingredient[] =
+      normalizeIngredientsList(rawIngredients);
 
     const parsedSteps = steps.map((s) => s.trim()).filter((s) => s.length > 0);
 
@@ -510,47 +534,72 @@ function RecipeEditorForm({
 
             <div className="recipe-editor-rows">
               {ingredients.map((row, idx) => (
-                <div key={row.id} className="recipe-ingredient-row">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    className="field-input field-input--qty"
-                    placeholder="Qté"
-                    aria-label={`Quantité ingrédient ${idx + 1}`}
-                    value={row.quantityStr}
-                    onChange={(e) =>
-                      updateIngredient(row.id, 'quantityStr', e.target.value)
-                    }
-                  />
-                  <input
-                    type="text"
-                    list="recipe-unit-suggestions"
-                    className="field-input field-input--unit"
-                    placeholder="Unité"
-                    aria-label={`Unité ingrédient ${idx + 1}`}
-                    value={row.unit}
-                    onChange={(e) =>
-                      updateIngredient(row.id, 'unit', e.target.value)
-                    }
-                  />
-                  <input
-                    type="text"
-                    className="field-input field-input--name"
-                    placeholder="Nom de l'ingrédient"
-                    aria-label={`Nom ingrédient ${idx + 1}`}
-                    value={row.name}
-                    onChange={(e) =>
-                      updateIngredient(row.id, 'name', e.target.value)
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="btn-icon btn-icon--danger"
-                    onClick={() => removeIngredient(row.id)}
-                    aria-label={`Supprimer l'ingrédient ${idx + 1}`}
-                  >
-                    <Trash2 size={16} />
-                  </button>
+                <div key={row.id} className="recipe-ingredient-editor-item">
+                  <div className="recipe-ingredient-row">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      className="field-input field-input--qty"
+                      placeholder="Qté"
+                      aria-label={`Quantité ingrédient ${idx + 1}`}
+                      value={row.quantityStr}
+                      onChange={(e) =>
+                        updateIngredient(row.id, 'quantityStr', e.target.value)
+                      }
+                    />
+                    <input
+                      type="text"
+                      list="recipe-unit-suggestions"
+                      className="field-input field-input--unit"
+                      placeholder="Unité"
+                      aria-label={`Unité ingrédient ${idx + 1}`}
+                      value={row.unit}
+                      onChange={(e) =>
+                        updateIngredient(row.id, 'unit', e.target.value)
+                      }
+                    />
+                    <input
+                      type="text"
+                      className="field-input field-input--name"
+                      placeholder="Nom de l'ingrédient"
+                      aria-label={`Nom ingrédient ${idx + 1}`}
+                      value={row.name}
+                      onChange={(e) =>
+                        updateIngredient(row.id, 'name', e.target.value)
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn-icon btn-icon--danger"
+                      onClick={() => removeIngredient(row.id)}
+                      aria-label={`Supprimer l'ingrédient ${idx + 1}`}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                  <div className="recipe-ingredient-subrow">
+                    <input
+                      type="text"
+                      className="field-input field-input--prep"
+                      placeholder="Préparation (ex. râpé, émincé)"
+                      aria-label={`Note de préparation ingrédient ${idx + 1}`}
+                      value={row.prepNote}
+                      onChange={(e) =>
+                        updateIngredient(row.id, 'prepNote', e.target.value)
+                      }
+                    />
+                    <button
+                      type="button"
+                      className={`ing-optional-toggle${row.optional ? ' is-active' : ''}`}
+                      onClick={() =>
+                        updateIngredient(row.id, 'optional', !row.optional)
+                      }
+                      aria-pressed={row.optional}
+                    >
+                      {row.optional && <Check size={12} strokeWidth={3} />}
+                      <span>Facultatif</span>
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

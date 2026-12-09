@@ -314,8 +314,30 @@ function RecipeDetailContent({
                         >
                           {checked && <Check size={13} strokeWidth={3} />}
                         </span>
-                        <span className="recipe-ingredient-name">
-                          {ing.name}
+                        <span className="recipe-ingredient-text">
+                          <span className="recipe-ingredient-name">
+                            {ing.name}
+                            {ing.prep_note && (
+                              <span className="ing-prep-note">
+                                {' · '}
+                                {ing.prep_note}
+                              </span>
+                            )}
+                          </span>
+                          {(ing.alternative_name || ing.optional) && (
+                            <span className="ing-meta-row">
+                              {ing.alternative_name && (
+                                <span className="ing-meta-tag ing-meta-tag--alt">
+                                  ou {ing.alternative_name}
+                                </span>
+                              )}
+                              {ing.optional && (
+                                <span className="ing-meta-tag ing-meta-tag--optional">
+                                  facultatif
+                                </span>
+                              )}
+                            </span>
+                          )}
                         </span>
                         {qtyLabel && (
                           <span className="recipe-ingredient-qty">

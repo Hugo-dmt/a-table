@@ -90,13 +90,41 @@ create table if not exists public.meal_plans (
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.shopping_items (
+create table if not exists public.pantry_items (
   id uuid primary key default gen_random_uuid(),
   household_id uuid not null references public.households (id) on delete cascade,
   name text not null,
+  quantity numeric null,
+  unit text null,
+  quantity_label text null,
+  status text not null default 'dispo' check (status in ('dispo', 'bientot_fini', 'fini')),
+  is_staple boolean not null default true,
+  last_confirmed_at timestamptz null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (household_id, name)
+);
+
+create table if not exists public.shopping_items (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households (id) on delete cascade,
+  external_id text,
+  name text not null,
+  canonical_name text,
   quantity text not null default '',
+  category text,
+  source text,
+  prep_notes text[] not null default '{}',
+  sources text[] not null default '{}',
+  availability text not null default 'a_acheter' check (availability in ('a_acheter', 'deja_en_cuisine')),
+  pantry_item_id uuid null references public.pantry_items (id) on delete set null,
+  needed_quantity numeric null,
+  needed_unit text null,
+  forced_to_buy boolean not null default false,
   checked boolean not null default false,
-  created_at timestamptz not null default now()
+  archived_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
 create table if not exists public.shopping_history (
@@ -125,8 +153,25 @@ create unique index if not exists idx_recipes_household_external_id
   on public.recipes (household_id, external_id)
   where external_id is not null;
 
+create index if not exists idx_pantry_items_household_status
+  on public.pantry_items (household_id, status);
+
 create index if not exists idx_shopping_items_household
   on public.shopping_items (household_id, checked, created_at desc);
+
+create unique index if not exists idx_shopping_items_household_external_id
+  on public.shopping_items (household_id, external_id)
+  where external_id is not null;
+
+create index if not exists idx_shopping_items_household_archived_checked_created
+  on public.shopping_items (household_id, archived_at, checked, created_at);
+
+create index if not exists idx_shopping_items_household_availability_archived
+  on public.shopping_items (household_id, availability, archived_at);
+
+create index if not exists idx_shopping_items_household_canonical_active
+  on public.shopping_items (household_id, canonical_name)
+  where archived_at is null;
 
 create index if not exists idx_household_invitations_email_status
   on public.household_invitations (lower(invited_email), status);
@@ -192,6 +237,18 @@ $$;
 drop trigger if exists trg_recipes_updated_at on public.recipes;
 create trigger trg_recipes_updated_at
   before update on public.recipes
+  for each row
+  execute function public.set_updated_at();
+
+drop trigger if exists trg_pantry_items_updated_at on public.pantry_items;
+create trigger trg_pantry_items_updated_at
+  before update on public.pantry_items
+  for each row
+  execute function public.set_updated_at();
+
+drop trigger if exists trg_shopping_items_updated_at on public.shopping_items;
+create trigger trg_shopping_items_updated_at
+  before update on public.shopping_items
   for each row
   execute function public.set_updated_at();
 
@@ -291,6 +348,7 @@ alter table public.tags enable row level security;
 alter table public.recipes enable row level security;
 alter table public.recipe_tags enable row level security;
 alter table public.meal_plans enable row level security;
+alter table public.pantry_items enable row level security;
 alter table public.shopping_items enable row level security;
 alter table public.shopping_history enable row level security;
 
@@ -438,6 +496,28 @@ create policy "meal_plans_all_member"
   to authenticated
   using (private.is_household_member(household_id))
   with check (private.is_household_member(household_id));
+
+-- pantry_items
+create policy "pantry_items_select_member"
+  on public.pantry_items for select
+  to authenticated
+  using (private.is_household_member(household_id));
+
+create policy "pantry_items_insert_member"
+  on public.pantry_items for insert
+  to authenticated
+  with check (private.is_household_member(household_id));
+
+create policy "pantry_items_update_member"
+  on public.pantry_items for update
+  to authenticated
+  using (private.is_household_member(household_id))
+  with check (private.is_household_member(household_id));
+
+create policy "pantry_items_delete_member"
+  on public.pantry_items for delete
+  to authenticated
+  using (private.is_household_member(household_id));
 
 -- shopping_items
 create policy "shopping_items_all_member"

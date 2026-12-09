@@ -230,7 +230,13 @@ function AppShell() {
   }, [detailState, recipes]);
 
   const uncheckedShoppingCount = useMemo(
-    () => shoppingItems.filter((item) => !item.checked).length,
+    () =>
+      shoppingItems.filter(
+        (item) =>
+          !item.checked &&
+          !item.archivedAt &&
+          item.availability === 'a_acheter'
+      ).length,
     [shoppingItems]
   );
 

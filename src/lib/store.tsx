@@ -18,22 +18,46 @@ import type {
   Ingredient,
   MealPlanEntry,
   MealSlot,
+  PantryItem,
+  PantryStatus,
   Recipe,
+  ShoppingAvailability,
   ShoppingHistoryItem,
   ShoppingItem,
   Tag,
   UserProfile,
 } from '../types';
+import { getArchiveCutoffISO } from '../utils/dates';
 import {
-  formatQuantity,
-  getArchiveCutoffISO,
-  scaleQuantity,
-} from '../utils/dates';
+  aggregateRecipeIngredients,
+  canonicalizeSingleName,
+  compareKey,
+  inferShoppingCategory,
+  isAssumedPantryStaple,
+  mergeIntoExistingShoppingLine,
+  normalizeIngredientsList,
+  normalizeUnit,
+  type ShoppingAggregationInput,
+} from './ingredients';
 import { createInitialDemoSnapshot, DEMO_USERS } from './seedData';
-import type { AppContextValue } from './storeTypes';
+import type {
+  AppContextValue,
+  PantryItemInput,
+  RecipeShoppingSource,
+  ShoppingGenerationResult,
+} from './storeTypes';
 import { isSupabaseConfigured, supabase } from './supabase';
 
 const DEMO_STORAGE_KEY = 'atable_demo_v1';
+
+const PANTRY_ASSUMED_NOTICE = 'présumé en cuisine, à confirmer';
+const RUNNING_LOW_NOTICE = 'bientôt fini en cuisine';
+
+const PANTRY_ITEM_SELECT =
+  'id, household_id, name, quantity, unit, quantity_label, status, is_staple, last_confirmed_at, created_at, updated_at';
+
+const SHOPPING_ITEM_SELECT =
+  'id, household_id, name, quantity, checked, created_at, updated_at, archived_at, external_id, category, source, canonical_name, prep_notes, sources, availability, pantry_item_id, needed_quantity, needed_unit, forced_to_buy';
 
 const AppContext = createContext<AppContextValue | null>(null);
 
@@ -42,6 +66,132 @@ function generateId(prefix: string): string {
     return crypto.randomUUID();
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function stripQuantityNotices(quantity: string, notices: string[]): string {
+  const stripKeys = new Set(notices.map((n) => compareKey(n)));
+  return quantity
+    .split('·')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && !stripKeys.has(compareKey(part)))
+    .join(' · ');
+}
+
+function appendQuantityNotice(quantity: string, notice: string): string {
+  const cleaned = quantity
+    .split('·')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const noticeKey = compareKey(notice);
+  if (!cleaned.some((part) => compareKey(part) === noticeKey)) {
+    cleaned.push(notice);
+  }
+  return cleaned.join(' · ');
+}
+
+function toNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+function mapPantryItemRow(row: Record<string, unknown>): PantryItem {
+  const rawStatus = row.status as string | undefined;
+  const status: PantryStatus =
+    rawStatus === 'bientot_fini' || rawStatus === 'fini' ? rawStatus : 'dispo';
+  return {
+    id: row.id as string,
+    householdId: row.household_id as string,
+    name: row.name as string,
+    quantity: toNullableNumber(row.quantity),
+    unit: (row.unit as string | null) ?? null,
+    quantityLabel: (row.quantity_label as string | null) ?? null,
+    status,
+    isStaple: Boolean(row.is_staple),
+    lastConfirmedAt: (row.last_confirmed_at as string | null) ?? null,
+    createdAt: row.created_at as string,
+    updatedAt: (row.updated_at as string) ?? (row.created_at as string),
+  };
+}
+
+function mapShoppingItemRow(row: Record<string, unknown>): ShoppingItem {
+  const name = (row.name as string) ?? '';
+  const canonicalName =
+    (row.canonical_name as string | null) || canonicalizeSingleName(name).canonicalName;
+  const availability: ShoppingAvailability =
+    row.availability === 'deja_en_cuisine' ? 'deja_en_cuisine' : 'a_acheter';
+  return {
+    id: row.id as string,
+    householdId: row.household_id as string,
+    name,
+    quantity: (row.quantity as string) ?? '',
+    checked: Boolean(row.checked),
+    createdAt: row.created_at as string,
+    updatedAt: (row.updated_at as string | undefined) ?? (row.created_at as string),
+    archivedAt: (row.archived_at as string | null) ?? null,
+    externalId: (row.external_id as string | null) ?? null,
+    category: (row.category as string | null) || inferShoppingCategory(canonicalName),
+    source: (row.source as string | null) ?? null,
+    canonicalName,
+    prepNotes: Array.isArray(row.prep_notes) ? (row.prep_notes as string[]) : [],
+    sources: Array.isArray(row.sources) ? (row.sources as string[]) : [],
+    availability,
+    pantryItemId: (row.pantry_item_id as string | null) ?? null,
+    neededQuantity: toNullableNumber(row.needed_quantity),
+    neededUnit: (row.needed_unit as string | null) ?? null,
+    forcedToBuy: Boolean(row.forced_to_buy),
+  };
+}
+
+function migrateStoredShoppingItem(raw: Partial<ShoppingItem>): ShoppingItem {
+  const name = typeof raw.name === 'string' ? raw.name : '';
+  const canonicalName =
+    raw.canonicalName && raw.canonicalName.trim()
+      ? raw.canonicalName.trim()
+      : canonicalizeSingleName(name).canonicalName;
+  const availability: ShoppingAvailability =
+    raw.availability === 'deja_en_cuisine' ? 'deja_en_cuisine' : 'a_acheter';
+  return {
+    id: raw.id ?? generateId('shop'),
+    householdId: raw.householdId ?? '',
+    name,
+    quantity: typeof raw.quantity === 'string' ? raw.quantity : '',
+    checked: Boolean(raw.checked),
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+    updatedAt: raw.updatedAt ?? raw.createdAt,
+    archivedAt: raw.archivedAt ?? null,
+    externalId: raw.externalId ?? null,
+    category: raw.category ?? inferShoppingCategory(canonicalName),
+    source: raw.source ?? null,
+    canonicalName,
+    prepNotes: Array.isArray(raw.prepNotes) ? raw.prepNotes : [],
+    sources: Array.isArray(raw.sources) ? raw.sources : [],
+    availability,
+    pantryItemId: raw.pantryItemId ?? null,
+    neededQuantity: toNullableNumber(raw.neededQuantity),
+    neededUnit: raw.neededUnit ?? null,
+    forcedToBuy: Boolean(raw.forcedToBuy),
+  };
+}
+
+function migrateStoredPantryItem(raw: Partial<PantryItem>): PantryItem {
+  const nowIso = new Date().toISOString();
+  const status: PantryStatus =
+    raw.status === 'bientot_fini' || raw.status === 'fini' ? raw.status : 'dispo';
+  const name = raw.name ? canonicalizeSingleName(raw.name).canonicalName : '';
+  return {
+    id: raw.id ?? generateId('pantry'),
+    householdId: raw.householdId ?? '',
+    name,
+    quantity: toNullableNumber(raw.quantity),
+    unit: raw.unit ?? null,
+    quantityLabel: raw.quantityLabel ?? null,
+    status,
+    isStaple: Boolean(raw.isStaple),
+    lastConfirmedAt: raw.lastConfirmedAt ?? null,
+    createdAt: raw.createdAt ?? nowIso,
+    updatedAt: raw.updatedAt ?? raw.createdAt ?? nowIso,
+  };
 }
 
 function pruneSnapshotMealPlans(snapshot: AppDataSnapshot): AppDataSnapshot {
@@ -72,8 +222,13 @@ function loadDemoSnapshot(): AppDataSnapshot {
       tags: Array.isArray(parsed.tags) ? parsed.tags : base.tags,
       recipes: Array.isArray(parsed.recipes) ? parsed.recipes : base.recipes,
       mealPlans: Array.isArray(parsed.mealPlans) ? parsed.mealPlans : base.mealPlans,
+      pantryItems: Array.isArray(parsed.pantryItems)
+        ? parsed.pantryItems.map((p) => migrateStoredPantryItem(p)).filter((p) => Boolean(p.name))
+        : base.pantryItems,
       shoppingItems: Array.isArray(parsed.shoppingItems)
         ? parsed.shoppingItems
+            .map((item) => migrateStoredShoppingItem(item))
+            .filter((item) => !item.archivedAt)
         : base.shoppingItems,
       shoppingHistory: Array.isArray(parsed.shoppingHistory)
         ? parsed.shoppingHistory
@@ -94,6 +249,7 @@ function emptySnapshot(): AppDataSnapshot {
     tags: [],
     recipes: [],
     mealPlans: [],
+    pantryItems: [],
     shoppingItems: [],
     shoppingHistory: [],
   };
@@ -225,6 +381,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         tagsRes,
         recipesRes,
         mealPlansRes,
+        pantryItemsRes,
         shoppingItemsRes,
         shoppingHistoryRes,
       ] = await Promise.all([
@@ -263,8 +420,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .gte('planned_date', cutoffISO)
           .order('position', { ascending: true }),
         supabase
+          .from('pantry_items')
+          .select(PANTRY_ITEM_SELECT)
+          .in('household_id', householdIds)
+          .order('name', { ascending: true }),
+        supabase
           .from('shopping_items')
-          .select('id, household_id, name, quantity, checked, created_at')
+          .select(SHOPPING_ITEM_SELECT)
           .in('household_id', householdIds)
           .is('archived_at', null)
           .order('created_at', { ascending: false }),
@@ -346,14 +508,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         createdAt: mp.created_at as string,
       }));
 
-      const shoppingItems: ShoppingItem[] = (shoppingItemsRes.data ?? []).map((item) => ({
-        id: item.id as string,
-        householdId: item.household_id as string,
-        name: item.name as string,
-        quantity: (item.quantity as string) ?? '',
-        checked: Boolean(item.checked),
-        createdAt: item.created_at as string,
-      }));
+      const pantryItems: PantryItem[] = (pantryItemsRes.data ?? []).map((row) =>
+        mapPantryItemRow(row as unknown as Record<string, unknown>)
+      );
+
+      const shoppingItems: ShoppingItem[] = (shoppingItemsRes.data ?? []).map((item) =>
+        mapShoppingItemRow(item as unknown as Record<string, unknown>)
+      );
 
       const shoppingHistory: ShoppingHistoryItem[] = (shoppingHistoryRes.data ?? []).map((h) => ({
         id: h.id as string,
@@ -375,6 +536,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           tags,
           recipes,
           mealPlans,
+          pantryItems,
           shoppingItems,
           shoppingHistory,
         };
@@ -459,8 +621,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [snapshot.mealPlans, activeHouseholdId]
   );
 
+  const pantryItems = useMemo(
+    () =>
+      snapshot.pantryItems
+        .filter((p) => p.householdId === activeHouseholdId)
+        .sort((a, b) => a.name.localeCompare(b.name, 'fr')),
+    [snapshot.pantryItems, activeHouseholdId]
+  );
+
   const shoppingItems = useMemo(
-    () => snapshot.shoppingItems.filter((item) => item.householdId === activeHouseholdId),
+    () =>
+      snapshot.shoppingItems.filter(
+        (item) => item.householdId === activeHouseholdId && !item.archivedAt
+      ),
     [snapshot.shoppingItems, activeHouseholdId]
   );
 
@@ -860,6 +1033,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ): Promise<Recipe | null> => {
       if (!activeHouseholdId) return null;
       const nowIso = new Date().toISOString();
+      const normalizedIngredients = normalizeIngredientsList(data.ingredients);
 
       if (isSupabaseMode && supabase) {
         const { data: inserted, error } = await supabase
@@ -871,7 +1045,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             servings: data.servings,
             prep_time: data.prepTime,
             cook_time: data.cookTime,
-            ingredients: data.ingredients,
+            ingredients: normalizedIngredients,
             steps: data.steps,
             rating: data.rating,
             accent_color: data.accentColor,
@@ -890,6 +1064,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
         const created: Recipe = {
           ...data,
+          ingredients: normalizedIngredients,
           id: recipeId,
           householdId: activeHouseholdId,
           createdAt: inserted.created_at as string,
@@ -902,6 +1077,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       const created: Recipe = {
         ...data,
+        ingredients: normalizedIngredients,
         id: generateId('rec'),
         householdId: activeHouseholdId,
         createdAt: nowIso,
@@ -920,28 +1096,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
       patch: Partial<Omit<Recipe, 'id' | 'householdId' | 'createdAt'>>
     ) => {
       const nowIso = new Date().toISOString();
+      const normalizedPatch: Partial<Omit<Recipe, 'id' | 'householdId' | 'createdAt'>> =
+        patch.ingredients !== undefined
+          ? { ...patch, ingredients: normalizeIngredientsList(patch.ingredients) }
+          : patch;
 
       if (isSupabaseMode && supabase) {
         const dbPatch: Record<string, unknown> = { updated_at: nowIso };
-        if (patch.title !== undefined) dbPatch.title = patch.title;
-        if (patch.description !== undefined) dbPatch.description = patch.description;
-        if (patch.servings !== undefined) dbPatch.servings = patch.servings;
-        if (patch.prepTime !== undefined) dbPatch.prep_time = patch.prepTime;
-        if (patch.cookTime !== undefined) dbPatch.cook_time = patch.cookTime;
-        if (patch.ingredients !== undefined) dbPatch.ingredients = patch.ingredients;
-        if (patch.steps !== undefined) dbPatch.steps = patch.steps;
-        if (patch.rating !== undefined) dbPatch.rating = patch.rating;
-        if (patch.accentColor !== undefined) dbPatch.accent_color = patch.accentColor;
-        if (patch.emoji !== undefined) dbPatch.emoji = patch.emoji;
+        if (normalizedPatch.title !== undefined) dbPatch.title = normalizedPatch.title;
+        if (normalizedPatch.description !== undefined)
+          dbPatch.description = normalizedPatch.description;
+        if (normalizedPatch.servings !== undefined) dbPatch.servings = normalizedPatch.servings;
+        if (normalizedPatch.prepTime !== undefined) dbPatch.prep_time = normalizedPatch.prepTime;
+        if (normalizedPatch.cookTime !== undefined) dbPatch.cook_time = normalizedPatch.cookTime;
+        if (normalizedPatch.ingredients !== undefined)
+          dbPatch.ingredients = normalizedPatch.ingredients;
+        if (normalizedPatch.steps !== undefined) dbPatch.steps = normalizedPatch.steps;
+        if (normalizedPatch.rating !== undefined) dbPatch.rating = normalizedPatch.rating;
+        if (normalizedPatch.accentColor !== undefined)
+          dbPatch.accent_color = normalizedPatch.accentColor;
+        if (normalizedPatch.emoji !== undefined) dbPatch.emoji = normalizedPatch.emoji;
 
         await supabase.from('recipes').update(dbPatch).eq('id', recipeId);
 
-        if (patch.tagIds !== undefined) {
+        if (normalizedPatch.tagIds !== undefined) {
           await supabase.from('recipe_tags').delete().eq('recipe_id', recipeId);
-          if (patch.tagIds.length > 0) {
+          if (normalizedPatch.tagIds.length > 0) {
             await supabase
               .from('recipe_tags')
-              .insert(patch.tagIds.map((tagId) => ({ recipe_id: recipeId, tag_id: tagId })));
+              .insert(
+                normalizedPatch.tagIds.map((tagId) => ({ recipe_id: recipeId, tag_id: tagId }))
+              );
           }
         }
       }
@@ -949,7 +1134,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSnapshot((prev) => ({
         ...prev,
         recipes: prev.recipes.map((r) =>
-          r.id === recipeId ? { ...r, ...patch, updatedAt: nowIso } : r
+          r.id === recipeId ? { ...r, ...normalizedPatch, updatedAt: nowIso } : r
         ),
       }));
     },
@@ -1092,6 +1277,327 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [snapshot.mealPlans, isSupabaseMode, showToast]
   );
 
+  // Pantry ("Ma couisine") actions
+  const upsertPantryItem = useCallback(
+    async (input: PantryItemInput): Promise<PantryItem | null> => {
+      const trimmed = input.name.trim();
+      if (!trimmed || !activeHouseholdId) return null;
+
+      const { canonicalName } = canonicalizeSingleName(trimmed);
+      const targetKey = compareKey(canonicalName);
+      const nowIso = new Date().toISOString();
+
+      const existing = pantryItems.find((p) => compareKey(p.name) === targetKey);
+      const status: PantryStatus = input.status ?? existing?.status ?? 'dispo';
+      const isStaple =
+        input.isStaple !== undefined
+          ? input.isStaple
+          : (existing?.isStaple ?? isAssumedPantryStaple(canonicalName));
+      const quantity =
+        input.quantity !== undefined ? input.quantity : (existing?.quantity ?? null);
+      const unit = input.unit !== undefined ? input.unit : (existing?.unit ?? null);
+      const quantityLabel =
+        input.quantityLabel !== undefined
+          ? input.quantityLabel
+          : (existing?.quantityLabel ?? null);
+
+      if (isSupabaseMode && supabase) {
+        if (existing) {
+          const { data, error } = await supabase
+            .from('pantry_items')
+            .update({
+              name: canonicalName,
+              quantity,
+              unit,
+              quantity_label: quantityLabel,
+              status,
+              is_staple: isStaple,
+              last_confirmed_at: nowIso,
+              updated_at: nowIso,
+            })
+            .eq('id', existing.id)
+            .select(PANTRY_ITEM_SELECT)
+            .single();
+          if (error || !data) return null;
+
+          const updated = mapPantryItemRow(data as unknown as Record<string, unknown>);
+          setSnapshot((prev) => ({
+            ...prev,
+            pantryItems: prev.pantryItems.map((p) => (p.id === updated.id ? updated : p)),
+          }));
+          return updated;
+        }
+
+        const { data, error } = await supabase
+          .from('pantry_items')
+          .insert({
+            household_id: activeHouseholdId,
+            name: canonicalName,
+            quantity,
+            unit,
+            quantity_label: quantityLabel,
+            status,
+            is_staple: isStaple,
+            last_confirmed_at: nowIso,
+            updated_at: nowIso,
+          })
+          .select(PANTRY_ITEM_SELECT)
+          .single();
+        if (error || !data) return null;
+
+        const created = mapPantryItemRow(data as unknown as Record<string, unknown>);
+        setSnapshot((prev) => ({
+          ...prev,
+          pantryItems: [...prev.pantryItems, created],
+        }));
+        return created;
+      }
+
+      if (existing) {
+        const updated: PantryItem = {
+          ...existing,
+          name: canonicalName,
+          quantity,
+          unit,
+          quantityLabel,
+          status,
+          isStaple,
+          lastConfirmedAt: nowIso,
+          updatedAt: nowIso,
+        };
+        setSnapshot((prev) => ({
+          ...prev,
+          pantryItems: prev.pantryItems.map((p) => (p.id === updated.id ? updated : p)),
+        }));
+        return updated;
+      }
+
+      const created: PantryItem = {
+        id: generateId('pantry'),
+        householdId: activeHouseholdId,
+        name: canonicalName,
+        quantity,
+        unit,
+        quantityLabel,
+        status,
+        isStaple,
+        lastConfirmedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setSnapshot((prev) => ({
+        ...prev,
+        pantryItems: [...prev.pantryItems, created],
+      }));
+      return created;
+    },
+    [activeHouseholdId, pantryItems, isSupabaseMode]
+  );
+
+  const updatePantryItem = useCallback(
+    async (
+      itemId: string,
+      patch: Partial<Omit<PantryItem, 'id' | 'householdId' | 'createdAt'>>
+    ) => {
+      const nowIso = new Date().toISOString();
+      const normalizedName =
+        patch.name !== undefined && patch.name.trim()
+          ? canonicalizeSingleName(patch.name).canonicalName
+          : undefined;
+      const cleanPatch: Partial<Omit<PantryItem, 'id' | 'householdId' | 'createdAt'>> = {
+        ...patch,
+        ...(normalizedName !== undefined ? { name: normalizedName } : {}),
+        updatedAt: nowIso,
+      };
+
+      if (isSupabaseMode && supabase) {
+        const dbPatch: Record<string, unknown> = { updated_at: nowIso };
+        if (cleanPatch.name !== undefined) dbPatch.name = cleanPatch.name;
+        if (cleanPatch.quantity !== undefined) dbPatch.quantity = cleanPatch.quantity;
+        if (cleanPatch.unit !== undefined) dbPatch.unit = cleanPatch.unit;
+        if (cleanPatch.quantityLabel !== undefined)
+          dbPatch.quantity_label = cleanPatch.quantityLabel;
+        if (cleanPatch.status !== undefined) dbPatch.status = cleanPatch.status;
+        if (cleanPatch.isStaple !== undefined) dbPatch.is_staple = cleanPatch.isStaple;
+        if (cleanPatch.lastConfirmedAt !== undefined)
+          dbPatch.last_confirmed_at = cleanPatch.lastConfirmedAt;
+
+        await supabase.from('pantry_items').update(dbPatch).eq('id', itemId);
+      }
+
+      setSnapshot((prev) => ({
+        ...prev,
+        pantryItems: prev.pantryItems.map((p) =>
+          p.id === itemId ? { ...p, ...cleanPatch } : p
+        ),
+      }));
+    },
+    [isSupabaseMode]
+  );
+
+  const deletePantryItem = useCallback(
+    async (itemId: string) => {
+      if (isSupabaseMode && supabase) {
+        await supabase.from('pantry_items').delete().eq('id', itemId);
+      }
+      setSnapshot((prev) => ({
+        ...prev,
+        pantryItems: prev.pantryItems.filter((p) => p.id !== itemId),
+        shoppingItems: prev.shoppingItems.map((item) =>
+          item.pantryItemId === itemId ? { ...item, pantryItemId: null } : item
+        ),
+      }));
+    },
+    [isSupabaseMode]
+  );
+
+  const confirmPantryItem = useCallback(
+    async (itemId: string) => {
+      const nowIso = new Date().toISOString();
+      await updatePantryItem(itemId, { lastConfirmedAt: nowIso, status: 'dispo' });
+    },
+    [updatePantryItem]
+  );
+
+  const confirmSuggestedStaples = useCallback(
+    async (names: string[]): Promise<number> => {
+      if (!activeHouseholdId || names.length === 0) return 0;
+      const nowIso = new Date().toISOString();
+
+      const uniqueCanonical: string[] = [];
+      const seenKeys = new Set<string>();
+      for (const rawName of names) {
+        const trimmed = rawName.trim();
+        if (!trimmed) continue;
+        const { canonicalName } = canonicalizeSingleName(trimmed);
+        const key = compareKey(canonicalName);
+        if (!key || seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        uniqueCanonical.push(canonicalName);
+      }
+
+      if (uniqueCanonical.length === 0) return 0;
+
+      const existingByKey = new Map<string, PantryItem>();
+      for (const item of pantryItems) {
+        existingByKey.set(compareKey(item.name), item);
+      }
+
+      const toUpdate: PantryItem[] = [];
+      const toInsertNames: string[] = [];
+
+      for (const canonicalName of uniqueCanonical) {
+        const match = existingByKey.get(compareKey(canonicalName));
+        if (match) {
+          toUpdate.push(match);
+        } else {
+          toInsertNames.push(canonicalName);
+        }
+      }
+
+      if (isSupabaseMode && supabase) {
+        const updatedMap = new Map<string, PantryItem>();
+        for (const existing of toUpdate) {
+          const { data } = await supabase
+            .from('pantry_items')
+            .update({
+              status: 'dispo',
+              is_staple: true,
+              last_confirmed_at: nowIso,
+              updated_at: nowIso,
+            })
+            .eq('id', existing.id)
+            .select(PANTRY_ITEM_SELECT)
+            .single();
+          if (data) {
+            const mapped = mapPantryItemRow(data as unknown as Record<string, unknown>);
+            updatedMap.set(mapped.id, mapped);
+          }
+        }
+
+        let insertedItems: PantryItem[] = [];
+        if (toInsertNames.length > 0) {
+          const { data } = await supabase
+            .from('pantry_items')
+            .insert(
+              toInsertNames.map((name) => ({
+                household_id: activeHouseholdId,
+                name,
+                quantity: null,
+                unit: null,
+                quantity_label: null,
+                status: 'dispo',
+                is_staple: true,
+                last_confirmed_at: nowIso,
+                updated_at: nowIso,
+              }))
+            )
+            .select(PANTRY_ITEM_SELECT);
+          if (data) {
+            insertedItems = data.map((row) =>
+              mapPantryItemRow(row as unknown as Record<string, unknown>)
+            );
+          }
+        }
+
+        const totalCount = updatedMap.size + insertedItems.length;
+        if (totalCount > 0) {
+          setSnapshot((prev) => ({
+            ...prev,
+            pantryItems: [
+              ...prev.pantryItems.map((p) => updatedMap.get(p.id) ?? p),
+              ...insertedItems,
+            ],
+          }));
+          showToast(
+            `${totalCount} ${totalCount > 1 ? 'basiques confirmés' : 'basique confirmé'} en cuisine`
+          );
+        }
+        return totalCount;
+      }
+
+      const updatedIds = new Set(toUpdate.map((u) => u.id));
+      const newItems: PantryItem[] = toInsertNames.map((name) => ({
+        id: generateId('pantry'),
+        householdId: activeHouseholdId,
+        name,
+        quantity: null,
+        unit: null,
+        quantityLabel: null,
+        status: 'dispo',
+        isStaple: true,
+        lastConfirmedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }));
+
+      setSnapshot((prev) => ({
+        ...prev,
+        pantryItems: [
+          ...prev.pantryItems.map((p) =>
+            updatedIds.has(p.id)
+              ? {
+                  ...p,
+                  status: 'dispo' as PantryStatus,
+                  isStaple: true,
+                  lastConfirmedAt: nowIso,
+                  updatedAt: nowIso,
+                }
+              : p
+          ),
+          ...newItems,
+        ],
+      }));
+
+      const totalCount = toUpdate.length + newItems.length;
+      showToast(
+        `${totalCount} ${totalCount > 1 ? 'basiques confirmés' : 'basique confirmé'} en cuisine`
+      );
+      return totalCount;
+    },
+    [activeHouseholdId, pantryItems, isSupabaseMode, showToast]
+  );
+
   // Shopping list & autocomplete history actions
   const recordShoppingHistorySupabase = useCallback(
     async (householdId: string, names: string[]) => {
@@ -1134,6 +1640,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!trimmed || !activeHouseholdId) return;
       const trimmedQty = quantity.trim();
       const nowIso = new Date().toISOString();
+      const { canonicalName } = canonicalizeSingleName(trimmed);
+      const category = inferShoppingCategory(canonicalName);
 
       if (isSupabaseMode && supabase) {
         const { data, error } = await supabase
@@ -1143,19 +1651,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
             name: trimmed,
             quantity: trimmedQty,
             checked: false,
+            canonical_name: canonicalName,
+            prep_notes: [],
+            sources: [],
+            availability: 'a_acheter',
+            pantry_item_id: null,
+            needed_quantity: null,
+            needed_unit: null,
+            forced_to_buy: false,
+            category,
           })
-          .select('id, created_at')
+          .select(SHOPPING_ITEM_SELECT)
           .single();
         if (error || !data) return;
 
-        const newItem: ShoppingItem = {
-          id: data.id as string,
-          householdId: activeHouseholdId,
-          name: trimmed,
-          quantity: trimmedQty,
-          checked: false,
-          createdAt: data.created_at as string,
-        };
+        const newItem = mapShoppingItemRow(data as unknown as Record<string, unknown>);
         setSnapshot((prev) => ({
           ...prev,
           shoppingItems: [newItem, ...prev.shoppingItems],
@@ -1172,6 +1682,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         quantity: trimmedQty,
         checked: false,
         createdAt: nowIso,
+        updatedAt: nowIso,
+        archivedAt: null,
+        canonicalName,
+        prepNotes: [],
+        sources: [],
+        availability: 'a_acheter',
+        pantryItemId: null,
+        neededQuantity: null,
+        neededUnit: null,
+        forcedToBuy: false,
+        category,
       };
       setSnapshot((prev) => ({
         ...prev,
@@ -1182,77 +1703,224 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [activeHouseholdId, isSupabaseMode, recordShoppingHistorySupabase]
   );
 
-  const addRecipeIngredientsToShopping = useCallback(
-    async (recipe: Recipe, targetServings: number): Promise<number> => {
-      if (!activeHouseholdId || recipe.ingredients.length === 0) return 0;
-
-      const nowIso = new Date().toISOString();
-      const prepared = recipe.ingredients
-        .map((ing) => {
-          const trimmedName = ing.name.trim();
-          if (!trimmedName) return null;
-          const scaled = scaleQuantity(ing.quantity, recipe.servings, targetServings);
-          const qtyStr = formatQuantity(scaled, ing.unit);
-          return { name: trimmedName, quantity: qtyStr };
-        })
-        .filter((x): x is { name: string; quantity: string } => x !== null);
-
-      if (prepared.length === 0) return 0;
-
-      if (isSupabaseMode && supabase) {
-        const { data, error } = await supabase
-          .from('shopping_items')
-          .insert(
-            prepared.map((p) => ({
-              household_id: activeHouseholdId,
-              name: p.name,
-              quantity: p.quantity,
-              checked: false,
-            }))
-          )
-          .select('id, household_id, name, quantity, checked, created_at');
-
-        if (error || !data) return 0;
-
-        const inserted: ShoppingItem[] = data.map((row) => ({
-          id: row.id as string,
-          householdId: row.household_id as string,
-          name: row.name as string,
-          quantity: (row.quantity as string) ?? '',
-          checked: Boolean(row.checked),
-          createdAt: row.created_at as string,
-        }));
-
-        const names = prepared.map((p) => p.name);
-        setSnapshot((prev) => ({
-          ...prev,
-          shoppingItems: [...inserted, ...prev.shoppingItems],
-          shoppingHistory: upsertHistoryList(prev.shoppingHistory, activeHouseholdId, names),
-        }));
-        void recordShoppingHistorySupabase(activeHouseholdId, names);
-        showToast(`${inserted.length} ingrédients ajoutés aux courses`);
-        return inserted.length;
+  const addRecipesToShopping = useCallback(
+    async (sources: RecipeShoppingSource[]): Promise<ShoppingGenerationResult> => {
+      if (!activeHouseholdId || sources.length === 0) {
+        return { toBuyCount: 0, inPantryCount: 0, totalProcessed: 0 };
       }
 
-      const newItems: ShoppingItem[] = prepared.map((p) => ({
-        id: generateId('shop'),
-        householdId: activeHouseholdId,
-        name: p.name,
-        quantity: p.quantity,
-        checked: false,
-        createdAt: nowIso,
-      }));
-      const names = prepared.map((p) => p.name);
+      const inputs: ShoppingAggregationInput[] = [];
+      for (const { recipe, targetServings } of sources) {
+        const baseServings = recipe.servings > 0 ? recipe.servings : 1;
+        const scaleFactor = targetServings > 0 ? targetServings / baseServings : 1;
+        for (const ingredient of recipe.ingredients) {
+          if (!ingredient.name.trim()) continue;
+          inputs.push({
+            ingredient,
+            sourceLabel: recipe.title,
+            scaleFactor,
+          });
+        }
+      }
 
-      setSnapshot((prev) => ({
-        ...prev,
-        shoppingItems: [...newItems, ...prev.shoppingItems],
-        shoppingHistory: upsertHistoryList(prev.shoppingHistory, activeHouseholdId, names),
-      }));
-      showToast(`${newItems.length} ingrédients ajoutés aux courses`);
-      return newItems.length;
+      if (inputs.length === 0) {
+        return { toBuyCount: 0, inPantryCount: 0, totalProcessed: 0 };
+      }
+
+      const aggregated = aggregateRecipeIngredients(inputs, pantryItems);
+      if (aggregated.length === 0) {
+        return { toBuyCount: 0, inPantryCount: 0, totalProcessed: 0 };
+      }
+
+      const nowIso = new Date().toISOString();
+      const activeExisting = shoppingItems.filter((item) => !item.checked && !item.archivedAt);
+      const updatedMap = new Map<string, ShoppingItem>();
+      const newItemsToInsert: ShoppingItem[] = [];
+      const historyNames: string[] = [];
+
+      for (const line of aggregated) {
+        historyNames.push(line.name);
+
+        const match = activeExisting.find((item) => {
+          const current = updatedMap.get(item.id) ?? item;
+          const itemKey = compareKey(current.canonicalName || current.name);
+          if (itemKey !== line.compare_key) return false;
+          if (current.availability !== line.availability) return false;
+
+          const existingHasNum =
+            current.neededQuantity !== undefined &&
+            current.neededQuantity !== null &&
+            Number.isFinite(current.neededQuantity);
+          const lineHasNum =
+            line.needed_quantity !== null && Number.isFinite(line.needed_quantity);
+          if (existingHasNum && lineHasNum) {
+            return (
+              normalizeUnit(current.neededUnit).baseUnit ===
+              normalizeUnit(line.needed_unit).baseUnit
+            );
+          }
+          return true;
+        });
+
+        if (match) {
+          const current = updatedMap.get(match.id) ?? match;
+          const merged = mergeIntoExistingShoppingLine(
+            {
+              needed_quantity: current.neededQuantity,
+              needed_unit: current.neededUnit,
+              prep_notes: current.prepNotes,
+              sources: current.sources,
+              quantity: current.quantity,
+            },
+            line
+          );
+          updatedMap.set(current.id, {
+            ...current,
+            quantity: merged.quantity,
+            neededQuantity: merged.needed_quantity,
+            neededUnit: merged.needed_unit,
+            prepNotes: merged.prep_notes,
+            sources: merged.sources,
+            pantryItemId: current.pantryItemId ?? line.pantry_item_id,
+            category: current.category || line.category,
+            updatedAt: nowIso,
+          });
+        } else {
+          newItemsToInsert.push({
+            id: generateId('shop'),
+            householdId: activeHouseholdId,
+            name: line.name,
+            quantity: line.quantity,
+            checked: false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            archivedAt: null,
+            canonicalName: line.canonical_name,
+            prepNotes: line.prep_notes,
+            sources: line.sources,
+            availability: line.availability,
+            pantryItemId: line.pantry_item_id,
+            neededQuantity: line.needed_quantity,
+            neededUnit: line.needed_unit,
+            forcedToBuy: false,
+            category: line.category,
+          });
+        }
+      }
+
+      if (isSupabaseMode && supabase) {
+        const persistedUpdates = new Map<string, ShoppingItem>();
+        for (const item of updatedMap.values()) {
+          const { data } = await supabase
+            .from('shopping_items')
+            .update({
+              quantity: item.quantity,
+              needed_quantity: item.neededQuantity ?? null,
+              needed_unit: item.neededUnit ?? null,
+              prep_notes: item.prepNotes ?? [],
+              sources: item.sources ?? [],
+              pantry_item_id: item.pantryItemId ?? null,
+              category: item.category ?? null,
+              updated_at: nowIso,
+            })
+            .eq('id', item.id)
+            .select(SHOPPING_ITEM_SELECT)
+            .single();
+          if (data) {
+            const mapped = mapShoppingItemRow(data as unknown as Record<string, unknown>);
+            persistedUpdates.set(mapped.id, mapped);
+          } else {
+            persistedUpdates.set(item.id, item);
+          }
+        }
+
+        let insertedRows: ShoppingItem[] = [];
+        if (newItemsToInsert.length > 0) {
+          const { data } = await supabase
+            .from('shopping_items')
+            .insert(
+              newItemsToInsert.map((item) => ({
+                household_id: activeHouseholdId,
+                name: item.name,
+                quantity: item.quantity,
+                checked: false,
+                canonical_name: item.canonicalName ?? null,
+                prep_notes: item.prepNotes ?? [],
+                sources: item.sources ?? [],
+                availability: item.availability,
+                pantry_item_id: item.pantryItemId ?? null,
+                needed_quantity: item.neededQuantity ?? null,
+                needed_unit: item.neededUnit ?? null,
+                forced_to_buy: false,
+                category: item.category ?? null,
+              }))
+            )
+            .select(SHOPPING_ITEM_SELECT);
+          if (data) {
+            insertedRows = data.map((row) =>
+              mapShoppingItemRow(row as unknown as Record<string, unknown>)
+            );
+          }
+        }
+
+        setSnapshot((prev) => ({
+          ...prev,
+          shoppingItems: [
+            ...insertedRows,
+            ...prev.shoppingItems.map((item) => persistedUpdates.get(item.id) ?? item),
+          ],
+          shoppingHistory: upsertHistoryList(
+            prev.shoppingHistory,
+            activeHouseholdId,
+            historyNames
+          ),
+        }));
+        void recordShoppingHistorySupabase(activeHouseholdId, historyNames);
+      } else {
+        setSnapshot((prev) => ({
+          ...prev,
+          shoppingItems: [
+            ...newItemsToInsert,
+            ...prev.shoppingItems.map((item) => updatedMap.get(item.id) ?? item),
+          ],
+          shoppingHistory: upsertHistoryList(
+            prev.shoppingHistory,
+            activeHouseholdId,
+            historyNames
+          ),
+        }));
+      }
+
+      const toBuyCount = aggregated.filter((l) => l.availability === 'a_acheter').length;
+      const inPantryCount = aggregated.filter((l) => l.availability === 'deja_en_cuisine').length;
+      const totalProcessed = aggregated.length;
+
+      if (toBuyCount > 0 && inPantryCount > 0) {
+        showToast(`${toBuyCount} à acheter · ${inPantryCount} déjà en cuisine`);
+      } else if (toBuyCount > 0) {
+        showToast(`${toBuyCount} à acheter`);
+      } else if (inPantryCount > 0) {
+        showToast(`${inPantryCount} déjà en cuisine`);
+      }
+
+      return { toBuyCount, inPantryCount, totalProcessed };
     },
-    [activeHouseholdId, isSupabaseMode, recordShoppingHistorySupabase, showToast]
+    [
+      activeHouseholdId,
+      pantryItems,
+      shoppingItems,
+      isSupabaseMode,
+      recordShoppingHistorySupabase,
+      showToast,
+    ]
+  );
+
+  const addRecipeIngredientsToShopping = useCallback(
+    async (recipe: Recipe, targetServings: number): Promise<number> => {
+      const result = await addRecipesToShopping([{ recipe, targetServings }]);
+      return result.totalProcessed;
+    },
+    [addRecipesToShopping]
   );
 
   const toggleShoppingItem = useCallback(
@@ -1308,6 +1976,245 @@ export function AppProvider({ children }: { children: ReactNode }) {
     showToast('Articles cochés supprimés');
   }, [activeHouseholdId, isSupabaseMode, showToast]);
 
+  // 4 Pantry <-> Shopping actions
+  const moveShoppingItemToBuy = useCallback(
+    async (itemId: string) => {
+      const target = snapshot.shoppingItems.find((i) => i.id === itemId);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+      const cleanedQty = stripQuantityNotices(target.quantity, [PANTRY_ASSUMED_NOTICE]);
+
+      if (isSupabaseMode && supabase) {
+        await supabase
+          .from('shopping_items')
+          .update({
+            availability: 'a_acheter',
+            forced_to_buy: true,
+            quantity: cleanedQty,
+            updated_at: nowIso,
+          })
+          .eq('id', itemId);
+      }
+
+      setSnapshot((prev) => ({
+        ...prev,
+        shoppingItems: prev.shoppingItems.map((i) =>
+          i.id === itemId
+            ? {
+                ...i,
+                availability: 'a_acheter',
+                forcedToBuy: true,
+                quantity: cleanedQty,
+                updatedAt: nowIso,
+              }
+            : i
+        ),
+      }));
+    },
+    [snapshot.shoppingItems, isSupabaseMode]
+  );
+
+  const markShoppingItemOutOfStock = useCallback(
+    async (itemId: string) => {
+      const target = snapshot.shoppingItems.find((i) => i.id === itemId);
+      if (!target || !activeHouseholdId) return;
+      const nowIso = new Date().toISOString();
+
+      let linkedPantryId = target.pantryItemId ?? null;
+      const existingById = linkedPantryId
+        ? pantryItems.find((p) => p.id === linkedPantryId)
+        : undefined;
+
+      if (existingById) {
+        await updatePantryItem(existingById.id, {
+          status: 'fini',
+          lastConfirmedAt: nowIso,
+        });
+        linkedPantryId = existingById.id;
+      } else {
+        const upserted = await upsertPantryItem({
+          name: target.canonicalName || target.name,
+          status: 'fini',
+        });
+        linkedPantryId = upserted?.id ?? linkedPantryId;
+      }
+
+      const cleanedQty = stripQuantityNotices(target.quantity, [
+        PANTRY_ASSUMED_NOTICE,
+        RUNNING_LOW_NOTICE,
+      ]);
+
+      if (isSupabaseMode && supabase) {
+        await supabase
+          .from('shopping_items')
+          .update({
+            availability: 'a_acheter',
+            forced_to_buy: false,
+            pantry_item_id: linkedPantryId,
+            quantity: cleanedQty,
+            updated_at: nowIso,
+          })
+          .eq('id', itemId);
+      }
+
+      setSnapshot((prev) => ({
+        ...prev,
+        shoppingItems: prev.shoppingItems.map((i) =>
+          i.id === itemId
+            ? {
+                ...i,
+                availability: 'a_acheter',
+                forcedToBuy: false,
+                pantryItemId: linkedPantryId,
+                quantity: cleanedQty,
+                updatedAt: nowIso,
+              }
+            : i
+        ),
+      }));
+    },
+    [
+      snapshot.shoppingItems,
+      activeHouseholdId,
+      pantryItems,
+      updatePantryItem,
+      upsertPantryItem,
+      isSupabaseMode,
+    ]
+  );
+
+  const markShoppingItemRunningLow = useCallback(
+    async (itemId: string) => {
+      const target = snapshot.shoppingItems.find((i) => i.id === itemId);
+      if (!target || !activeHouseholdId) return;
+      const nowIso = new Date().toISOString();
+
+      let linkedPantryId = target.pantryItemId ?? null;
+      const existingById = linkedPantryId
+        ? pantryItems.find((p) => p.id === linkedPantryId)
+        : undefined;
+
+      if (existingById) {
+        await updatePantryItem(existingById.id, {
+          status: 'bientot_fini',
+          lastConfirmedAt: nowIso,
+        });
+        linkedPantryId = existingById.id;
+      } else {
+        const upserted = await upsertPantryItem({
+          name: target.canonicalName || target.name,
+          status: 'bientot_fini',
+        });
+        linkedPantryId = upserted?.id ?? linkedPantryId;
+      }
+
+      const withoutAssumed = stripQuantityNotices(target.quantity, [PANTRY_ASSUMED_NOTICE]);
+      const nextQty = appendQuantityNotice(withoutAssumed, RUNNING_LOW_NOTICE);
+
+      if (isSupabaseMode && supabase) {
+        await supabase
+          .from('shopping_items')
+          .update({
+            availability: 'a_acheter',
+            forced_to_buy: false,
+            pantry_item_id: linkedPantryId,
+            quantity: nextQty,
+            updated_at: nowIso,
+          })
+          .eq('id', itemId);
+      }
+
+      setSnapshot((prev) => ({
+        ...prev,
+        shoppingItems: prev.shoppingItems.map((i) =>
+          i.id === itemId
+            ? {
+                ...i,
+                availability: 'a_acheter',
+                forcedToBuy: false,
+                pantryItemId: linkedPantryId,
+                quantity: nextQty,
+                updatedAt: nowIso,
+              }
+            : i
+        ),
+      }));
+    },
+    [
+      snapshot.shoppingItems,
+      activeHouseholdId,
+      pantryItems,
+      updatePantryItem,
+      upsertPantryItem,
+      isSupabaseMode,
+    ]
+  );
+
+  const confirmShoppingItemInPantry = useCallback(
+    async (itemId: string) => {
+      const target = snapshot.shoppingItems.find((i) => i.id === itemId);
+      if (!target || !activeHouseholdId) return;
+      const nowIso = new Date().toISOString();
+
+      let linkedPantryId = target.pantryItemId ?? null;
+      const existingById = linkedPantryId
+        ? pantryItems.find((p) => p.id === linkedPantryId)
+        : undefined;
+
+      if (existingById) {
+        await updatePantryItem(existingById.id, {
+          status: 'dispo',
+          lastConfirmedAt: nowIso,
+        });
+        linkedPantryId = existingById.id;
+      } else {
+        const created = await upsertPantryItem({
+          name: target.canonicalName || target.name,
+          status: 'dispo',
+          isStaple: true,
+        });
+        linkedPantryId = created?.id ?? linkedPantryId;
+      }
+
+      const cleanedQty = stripQuantityNotices(target.quantity, [PANTRY_ASSUMED_NOTICE]);
+
+      if (isSupabaseMode && supabase) {
+        await supabase
+          .from('shopping_items')
+          .update({
+            availability: 'deja_en_cuisine',
+            pantry_item_id: linkedPantryId,
+            quantity: cleanedQty,
+            updated_at: nowIso,
+          })
+          .eq('id', itemId);
+      }
+
+      setSnapshot((prev) => ({
+        ...prev,
+        shoppingItems: prev.shoppingItems.map((i) =>
+          i.id === itemId
+            ? {
+                ...i,
+                availability: 'deja_en_cuisine',
+                pantryItemId: linkedPantryId,
+                quantity: cleanedQty,
+                updatedAt: nowIso,
+              }
+            : i
+        ),
+      }));
+    },
+    [
+      snapshot.shoppingItems,
+      activeHouseholdId,
+      pantryItems,
+      updatePantryItem,
+      upsertPantryItem,
+      isSupabaseMode,
+    ]
+  );
+
   const value = useMemo<AppContextValue>(
     () => ({
       isSupabaseMode,
@@ -1353,13 +2260,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       moveMealPlan,
       removeMealPlan,
 
+      pantryItems,
+      upsertPantryItem,
+      updatePantryItem,
+      deletePantryItem,
+      confirmPantryItem,
+      confirmSuggestedStaples,
+
       shoppingItems,
       shoppingHistory,
       addShoppingItem,
       addRecipeIngredientsToShopping,
+      addRecipesToShopping,
       toggleShoppingItem,
       deleteShoppingItem,
       clearCheckedShoppingItems,
+
+      moveShoppingItemToBuy,
+      markShoppingItemOutOfStock,
+      markShoppingItemRunningLow,
+      confirmShoppingItemInPantry,
     }),
     [
       isSupabaseMode,
@@ -1396,13 +2316,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addMealPlan,
       moveMealPlan,
       removeMealPlan,
+      pantryItems,
+      upsertPantryItem,
+      updatePantryItem,
+      deletePantryItem,
+      confirmPantryItem,
+      confirmSuggestedStaples,
       shoppingItems,
       shoppingHistory,
       addShoppingItem,
       addRecipeIngredientsToShopping,
+      addRecipesToShopping,
       toggleShoppingItem,
       deleteShoppingItem,
       clearCheckedShoppingItems,
+      moveShoppingItemToBuy,
+      markShoppingItemOutOfStock,
+      markShoppingItemRunningLow,
+      confirmShoppingItemInPantry,
     ]
   );
 

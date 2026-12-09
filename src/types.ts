@@ -42,6 +42,10 @@ export interface Ingredient {
   name: string;
   quantity: number | null; // null for "au goût" / "une pincée"
   unit: string;
+  prep_note?: string | null;
+  optional?: boolean;
+  alternative_name?: string | null;
+  pantry_assumed?: boolean;
 }
 
 export interface Recipe {
@@ -49,7 +53,7 @@ export interface Recipe {
   householdId: string;
   title: string;
   description: string;
-  servings: number; // default servings stored in Supabase
+  servings: number; // default servings stored in DB
   prepTime: number; // minutes
   cookTime: number; // minutes
   ingredients: Ingredient[];
@@ -75,6 +79,24 @@ export interface MealPlanEntry {
   createdAt: string;
 }
 
+export type PantryStatus = 'dispo' | 'bientot_fini' | 'fini';
+
+export interface PantryItem {
+  id: string;
+  householdId: string;
+  name: string; // canonical name
+  quantity: number | null;
+  unit: string | null;
+  quantityLabel: string | null; // e.g. "une bouteille entamée"
+  status: PantryStatus;
+  isStaple: boolean;
+  lastConfirmedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ShoppingAvailability = 'a_acheter' | 'deja_en_cuisine';
+
 export interface ShoppingItem {
   id: string;
   householdId: string;
@@ -82,6 +104,19 @@ export interface ShoppingItem {
   quantity: string;
   checked: boolean;
   createdAt: string;
+  updatedAt?: string;
+  archivedAt?: string | null;
+  externalId?: string | null;
+  category?: string | null;
+  source?: string | null;
+  canonicalName?: string | null;
+  prepNotes?: string[];
+  sources?: string[];
+  availability: ShoppingAvailability;
+  pantryItemId?: string | null;
+  neededQuantity?: number | null;
+  neededUnit?: string | null;
+  forcedToBuy?: boolean;
 }
 
 export interface ShoppingHistoryItem {
@@ -102,6 +137,7 @@ export interface AppDataSnapshot {
   tags: Tag[];
   recipes: Recipe[];
   mealPlans: MealPlanEntry[];
+  pantryItems: PantryItem[];
   shoppingItems: ShoppingItem[];
   shoppingHistory: ShoppingHistoryItem[];
 }

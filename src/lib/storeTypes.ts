@@ -5,12 +5,34 @@ import type {
   HouseholdMember,
   MealPlanEntry,
   MealSlot,
+  PantryItem,
+  PantryStatus,
   Recipe,
   ShoppingHistoryItem,
   ShoppingItem,
   Tag,
   UserProfile,
 } from '../types';
+
+export interface PantryItemInput {
+  name: string;
+  quantity?: number | null;
+  unit?: string | null;
+  quantityLabel?: string | null;
+  status?: PantryStatus;
+  isStaple?: boolean;
+}
+
+export interface RecipeShoppingSource {
+  recipe: Recipe;
+  targetServings: number;
+}
+
+export interface ShoppingGenerationResult {
+  toBuyCount: number;
+  inPantryCount: number;
+  totalProcessed: number;
+}
 
 export interface AppContextValue {
   // Mode & Auth
@@ -84,6 +106,17 @@ export interface AppContextValue {
   ) => Promise<void>;
   removeMealPlan: (entryId: string) => Promise<void>;
 
+  // Pantry ("Ma couisine", scoped to activeHousehold)
+  pantryItems: PantryItem[];
+  upsertPantryItem: (input: PantryItemInput) => Promise<PantryItem | null>;
+  updatePantryItem: (
+    itemId: string,
+    patch: Partial<Omit<PantryItem, 'id' | 'householdId' | 'createdAt'>>
+  ) => Promise<void>;
+  deletePantryItem: (itemId: string) => Promise<void>;
+  confirmPantryItem: (itemId: string) => Promise<void>;
+  confirmSuggestedStaples: (names: string[]) => Promise<number>;
+
   // Shopping List & Autocomplete History (scoped to activeHousehold)
   shoppingItems: ShoppingItem[];
   shoppingHistory: ShoppingHistoryItem[];
@@ -92,7 +125,16 @@ export interface AppContextValue {
     recipe: Recipe,
     targetServings: number
   ) => Promise<number>;
+  addRecipesToShopping: (
+    sources: RecipeShoppingSource[]
+  ) => Promise<ShoppingGenerationResult>;
   toggleShoppingItem: (itemId: string) => Promise<void>;
   deleteShoppingItem: (itemId: string) => Promise<void>;
   clearCheckedShoppingItems: () => Promise<void>;
+
+  // Shopping <-> Pantry actions on "Déjà en cuisine" items
+  moveShoppingItemToBuy: (itemId: string) => Promise<void>;
+  markShoppingItemOutOfStock: (itemId: string) => Promise<void>;
+  markShoppingItemRunningLow: (itemId: string) => Promise<void>;
+  confirmShoppingItemInPantry: (itemId: string) => Promise<void>;
 }
