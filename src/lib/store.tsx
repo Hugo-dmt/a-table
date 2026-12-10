@@ -1658,7 +1658,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             pantry_item_id: null,
             needed_quantity: null,
             needed_unit: null,
-            forced_to_buy: false,
+            forced_to_buy: true,
             category,
           })
           .select(SHOPPING_ITEM_SELECT)
@@ -1691,7 +1691,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pantryItemId: null,
         neededQuantity: null,
         neededUnit: null,
-        forcedToBuy: false,
+        forcedToBuy: true,
         category,
       };
       setSnapshot((prev) => ({
@@ -1939,6 +1939,107 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...prev,
         shoppingItems: prev.shoppingItems.map((i) =>
           i.id === itemId ? { ...i, checked: nextChecked } : i
+        ),
+      }));
+    },
+    [snapshot.shoppingItems, isSupabaseMode]
+  );
+
+  const validateShoppingItem = useCallback(
+    async (itemId: string) => {
+      const target = snapshot.shoppingItems.find((i) => i.id === itemId);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+
+      if (isSupabaseMode && supabase) {
+        await supabase
+          .from('shopping_items')
+          .update({
+            checked: true,
+            archived_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq('id', itemId);
+      }
+      setSnapshot((prev) => ({
+        ...prev,
+        shoppingItems: prev.shoppingItems.map((i) =>
+          i.id === itemId
+            ? { ...i, checked: true, archivedAt: nowIso, updatedAt: nowIso }
+            : i
+        ),
+      }));
+    },
+    [snapshot.shoppingItems, isSupabaseMode]
+  );
+
+  const addMissingIngredientsToCart = useCallback(
+    async (itemIds: string[]) => {
+      const uniqueIds = Array.from(new Set(itemIds));
+      if (uniqueIds.length === 0) return;
+      const nowIso = new Date().toISOString();
+      const idSet = new Set(uniqueIds);
+
+      if (isSupabaseMode && supabase) {
+        await supabase
+          .from('shopping_items')
+          .update({
+            availability: 'a_acheter',
+            forced_to_buy: true,
+            updated_at: nowIso,
+          })
+          .in('id', uniqueIds);
+      }
+      setSnapshot((prev) => ({
+        ...prev,
+        shoppingItems: prev.shoppingItems.map((i) =>
+          idSet.has(i.id)
+            ? {
+                ...i,
+                availability: 'a_acheter',
+                forcedToBuy: true,
+                updatedAt: nowIso,
+              }
+            : i
+        ),
+      }));
+      showToast(
+        uniqueIds.length === 1
+          ? '1 ingrédient ajouté aux courses'
+          : `${uniqueIds.length} ingrédients ajoutés aux courses`
+      );
+    },
+    [isSupabaseMode, showToast]
+  );
+
+  const togglePendingIngredientInCart = useCallback(
+    async (itemId: string) => {
+      const target = snapshot.shoppingItems.find((i) => i.id === itemId);
+      if (!target) return;
+      const nextInCart = !target.forcedToBuy;
+      const nowIso = new Date().toISOString();
+
+      if (isSupabaseMode && supabase) {
+        await supabase
+          .from('shopping_items')
+          .update({
+            forced_to_buy: nextInCart,
+            ...(nextInCart ? { availability: 'a_acheter' } : {}),
+            updated_at: nowIso,
+          })
+          .eq('id', itemId);
+      }
+      setSnapshot((prev) => ({
+        ...prev,
+        shoppingItems: prev.shoppingItems.map((i) =>
+          i.id === itemId
+            ? {
+                ...i,
+                forcedToBuy: nextInCart,
+                ...(nextInCart ? { availability: 'a_acheter' as const } : {}),
+                updatedAt: nowIso,
+              }
+            : i
         ),
       }));
     },
@@ -2273,6 +2374,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addRecipeIngredientsToShopping,
       addRecipesToShopping,
       toggleShoppingItem,
+      validateShoppingItem,
+      addMissingIngredientsToCart,
+      togglePendingIngredientInCart,
       deleteShoppingItem,
       clearCheckedShoppingItems,
 
@@ -2328,6 +2432,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addRecipeIngredientsToShopping,
       addRecipesToShopping,
       toggleShoppingItem,
+      validateShoppingItem,
+      addMissingIngredientsToCart,
+      togglePendingIngredientInCart,
       deleteShoppingItem,
       clearCheckedShoppingItems,
       moveShoppingItemToBuy,

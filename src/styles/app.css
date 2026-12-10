@@ -3322,6 +3322,76 @@ ol {
   margin-bottom: 14px;
 }
 
+.shopping-segmented-header--three {
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.shopping-segmented-header--three .shopping-seg-pill {
+  padding: 6px 6px;
+  gap: 5px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.shopping-segmented-header--three .shopping-seg-badge {
+  min-width: 19px;
+  height: 18px;
+  padding: 0 5px;
+  font-size: 11px;
+}
+
+.pending-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pending-add-all-btn {
+  min-height: 48px;
+  font-size: 14.5px;
+  font-weight: 700;
+  gap: 8px;
+}
+
+.pending-row--missing {
+  border-left: 3.5px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-card));
+}
+
+.pending-row--in-pantry {
+  border-left: 3.5px solid var(--sage);
+  background: color-mix(in srgb, var(--sage) 7%, var(--bg-card));
+}
+
+.pending-status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 5px;
+}
+
+.pending-status-dot--orange {
+  background: var(--accent);
+}
+
+.pending-status-dot--green {
+  background: var(--sage);
+}
+
+.pending-check-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--sage);
+  color: #fff;
+  flex-shrink: 0;
+}
+
 .shopping-seg-pill {
   min-height: 40px;
   padding: 6px 12px;

@@ -129,6 +129,9 @@ export interface AppContextValue {
     sources: RecipeShoppingSource[]
   ) => Promise<ShoppingGenerationResult>;
   toggleShoppingItem: (itemId: string) => Promise<void>;
+  validateShoppingItem: (itemId: string) => Promise<void>;
+  addMissingIngredientsToCart: (itemIds: string[]) => Promise<void>;
+  togglePendingIngredientInCart: (itemId: string) => Promise<void>;
   deleteShoppingItem: (itemId: string) => Promise<void>;
   clearCheckedShoppingItems: () => Promise<void>;
 

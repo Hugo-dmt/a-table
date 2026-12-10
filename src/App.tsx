@@ -231,12 +231,13 @@ function AppShell() {
 
   const uncheckedShoppingCount = useMemo(
     () =>
-      shoppingItems.filter(
-        (item) =>
-          !item.checked &&
-          !item.archivedAt &&
-          item.availability === 'a_acheter'
-      ).length,
+      shoppingItems.filter((item) => {
+        if (item.checked || item.archivedAt) return false;
+        const hasSources =
+          (item.sources && item.sources.length > 0) ||
+          Boolean(item.source && item.source.trim());
+        return Boolean(item.forcedToBuy) || (!hasSources && item.availability === 'a_acheter');
+      }).length,
     [shoppingItems]
   );
 
@@ -331,7 +332,7 @@ function AppShell() {
             onClick={() => setActiveTab('shopping')}
           >
             <ShoppingBasket size={21} />
-            <span>Courses</span>
+            <span>Produits</span>
             {uncheckedShoppingCount > 0 && (
               <span className="nav-badge" aria-label={`${uncheckedShoppingCount} articles`}>
                 {uncheckedShoppingCount}
