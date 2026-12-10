@@ -19,9 +19,7 @@ import type {
   MealPlanEntry,
   MealSlot,
   PantryItem,
-  PantryStatus,
   Recipe,
-  ShoppingAvailability,
   ShoppingHistoryItem,
   ShoppingItem,
   Tag,
@@ -33,7 +31,6 @@ import {
   canonicalizeSingleName,
   compareKey,
   inferShoppingCategory,
-  isAssumedPantryStaple,
   mergeIntoExistingShoppingLine,
   normalizeIngredientsList,
   normalizeUnit,
@@ -50,14 +47,11 @@ import { isSupabaseConfigured, supabase } from './supabase';
 
 const DEMO_STORAGE_KEY = 'atable_demo_v1';
 
-const PANTRY_ASSUMED_NOTICE = 'présumé en cuisine, à confirmer';
-const RUNNING_LOW_NOTICE = 'bientôt fini en cuisine';
-
 const PANTRY_ITEM_SELECT =
-  'id, household_id, name, quantity, unit, quantity_label, status, is_staple, last_confirmed_at, created_at, updated_at';
+  'id, household_id, name, quantity, unit, quantity_label, created_at, updated_at';
 
 const SHOPPING_ITEM_SELECT =
-  'id, household_id, name, quantity, checked, created_at, updated_at, archived_at, external_id, category, source, canonical_name, prep_notes, sources, availability, pantry_item_id, needed_quantity, needed_unit, forced_to_buy';
+  'id, household_id, name, quantity, checked, created_at, updated_at, archived_at, external_id, category, source, canonical_name, prep_notes, sources, needed_quantity, needed_unit, in_cart';
 
 const AppContext = createContext<AppContextValue | null>(null);
 
@@ -68,27 +62,6 @@ function generateId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-function stripQuantityNotices(quantity: string, notices: string[]): string {
-  const stripKeys = new Set(notices.map((n) => compareKey(n)));
-  return quantity
-    .split('·')
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0 && !stripKeys.has(compareKey(part)))
-    .join(' · ');
-}
-
-function appendQuantityNotice(quantity: string, notice: string): string {
-  const cleaned = quantity
-    .split('·')
-    .map((part) => part.trim())
-    .filter(Boolean);
-  const noticeKey = compareKey(notice);
-  if (!cleaned.some((part) => compareKey(part) === noticeKey)) {
-    cleaned.push(notice);
-  }
-  return cleaned.join(' · ');
-}
-
 function toNullableNumber(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
   const num = typeof value === 'number' ? value : Number(value);
@@ -96,9 +69,6 @@ function toNullableNumber(value: unknown): number | null {
 }
 
 function mapPantryItemRow(row: Record<string, unknown>): PantryItem {
-  const rawStatus = row.status as string | undefined;
-  const status: PantryStatus =
-    rawStatus === 'bientot_fini' || rawStatus === 'fini' ? rawStatus : 'dispo';
   return {
     id: row.id as string,
     householdId: row.household_id as string,
@@ -106,9 +76,6 @@ function mapPantryItemRow(row: Record<string, unknown>): PantryItem {
     quantity: toNullableNumber(row.quantity),
     unit: (row.unit as string | null) ?? null,
     quantityLabel: (row.quantity_label as string | null) ?? null,
-    status,
-    isStaple: Boolean(row.is_staple),
-    lastConfirmedAt: (row.last_confirmed_at as string | null) ?? null,
     createdAt: row.created_at as string,
     updatedAt: (row.updated_at as string) ?? (row.created_at as string),
   };
@@ -118,8 +85,6 @@ function mapShoppingItemRow(row: Record<string, unknown>): ShoppingItem {
   const name = (row.name as string) ?? '';
   const canonicalName =
     (row.canonical_name as string | null) || canonicalizeSingleName(name).canonicalName;
-  const availability: ShoppingAvailability =
-    row.availability === 'deja_en_cuisine' ? 'deja_en_cuisine' : 'a_acheter';
   return {
     id: row.id as string,
     householdId: row.household_id as string,
@@ -135,11 +100,9 @@ function mapShoppingItemRow(row: Record<string, unknown>): ShoppingItem {
     canonicalName,
     prepNotes: Array.isArray(row.prep_notes) ? (row.prep_notes as string[]) : [],
     sources: Array.isArray(row.sources) ? (row.sources as string[]) : [],
-    availability,
-    pantryItemId: (row.pantry_item_id as string | null) ?? null,
     neededQuantity: toNullableNumber(row.needed_quantity),
     neededUnit: (row.needed_unit as string | null) ?? null,
-    forcedToBuy: Boolean(row.forced_to_buy),
+    inCart: Boolean(row.in_cart),
   };
 }
 
@@ -149,8 +112,13 @@ function migrateStoredShoppingItem(raw: Partial<ShoppingItem>): ShoppingItem {
     raw.canonicalName && raw.canonicalName.trim()
       ? raw.canonicalName.trim()
       : canonicalizeSingleName(name).canonicalName;
-  const availability: ShoppingAvailability =
-    raw.availability === 'deja_en_cuisine' ? 'deja_en_cuisine' : 'a_acheter';
+  const legacyForced = (raw as Record<string, unknown>).forcedToBuy;
+  const inCart =
+    raw.inCart !== undefined
+      ? Boolean(raw.inCart)
+      : legacyForced !== undefined
+        ? Boolean(legacyForced)
+        : !Array.isArray(raw.sources) || raw.sources.length === 0;
   return {
     id: raw.id ?? generateId('shop'),
     householdId: raw.householdId ?? '',
@@ -166,18 +134,14 @@ function migrateStoredShoppingItem(raw: Partial<ShoppingItem>): ShoppingItem {
     canonicalName,
     prepNotes: Array.isArray(raw.prepNotes) ? raw.prepNotes : [],
     sources: Array.isArray(raw.sources) ? raw.sources : [],
-    availability,
-    pantryItemId: raw.pantryItemId ?? null,
     neededQuantity: toNullableNumber(raw.neededQuantity),
     neededUnit: raw.neededUnit ?? null,
-    forcedToBuy: Boolean(raw.forcedToBuy),
+    inCart,
   };
 }
 
 function migrateStoredPantryItem(raw: Partial<PantryItem>): PantryItem {
   const nowIso = new Date().toISOString();
-  const status: PantryStatus =
-    raw.status === 'bientot_fini' || raw.status === 'fini' ? raw.status : 'dispo';
   const name = raw.name ? canonicalizeSingleName(raw.name).canonicalName : '';
   return {
     id: raw.id ?? generateId('pantry'),
@@ -186,9 +150,6 @@ function migrateStoredPantryItem(raw: Partial<PantryItem>): PantryItem {
     quantity: toNullableNumber(raw.quantity),
     unit: raw.unit ?? null,
     quantityLabel: raw.quantityLabel ?? null,
-    status,
-    isStaple: Boolean(raw.isStaple),
-    lastConfirmedAt: raw.lastConfirmedAt ?? null,
     createdAt: raw.createdAt ?? nowIso,
     updatedAt: raw.updatedAt ?? raw.createdAt ?? nowIso,
   };
@@ -1277,7 +1238,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [snapshot.mealPlans, isSupabaseMode, showToast]
   );
 
-  // Pantry ("Ma couisine") actions
+  // Pantry ("Mes produits") actions
   const upsertPantryItem = useCallback(
     async (input: PantryItemInput): Promise<PantryItem | null> => {
       const trimmed = input.name.trim();
@@ -1288,11 +1249,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const nowIso = new Date().toISOString();
 
       const existing = pantryItems.find((p) => compareKey(p.name) === targetKey);
-      const status: PantryStatus = input.status ?? existing?.status ?? 'dispo';
-      const isStaple =
-        input.isStaple !== undefined
-          ? input.isStaple
-          : (existing?.isStaple ?? isAssumedPantryStaple(canonicalName));
       const quantity =
         input.quantity !== undefined ? input.quantity : (existing?.quantity ?? null);
       const unit = input.unit !== undefined ? input.unit : (existing?.unit ?? null);
@@ -1310,9 +1266,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
               quantity,
               unit,
               quantity_label: quantityLabel,
-              status,
-              is_staple: isStaple,
-              last_confirmed_at: nowIso,
               updated_at: nowIso,
             })
             .eq('id', existing.id)
@@ -1336,9 +1289,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
             quantity,
             unit,
             quantity_label: quantityLabel,
-            status,
-            is_staple: isStaple,
-            last_confirmed_at: nowIso,
             updated_at: nowIso,
           })
           .select(PANTRY_ITEM_SELECT)
@@ -1360,9 +1310,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
           quantity,
           unit,
           quantityLabel,
-          status,
-          isStaple,
-          lastConfirmedAt: nowIso,
           updatedAt: nowIso,
         };
         setSnapshot((prev) => ({
@@ -1379,9 +1326,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         quantity,
         unit,
         quantityLabel,
-        status,
-        isStaple,
-        lastConfirmedAt: nowIso,
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -1417,10 +1361,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (cleanPatch.unit !== undefined) dbPatch.unit = cleanPatch.unit;
         if (cleanPatch.quantityLabel !== undefined)
           dbPatch.quantity_label = cleanPatch.quantityLabel;
-        if (cleanPatch.status !== undefined) dbPatch.status = cleanPatch.status;
-        if (cleanPatch.isStaple !== undefined) dbPatch.is_staple = cleanPatch.isStaple;
-        if (cleanPatch.lastConfirmedAt !== undefined)
-          dbPatch.last_confirmed_at = cleanPatch.lastConfirmedAt;
 
         await supabase.from('pantry_items').update(dbPatch).eq('id', itemId);
       }
@@ -1443,159 +1383,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSnapshot((prev) => ({
         ...prev,
         pantryItems: prev.pantryItems.filter((p) => p.id !== itemId),
-        shoppingItems: prev.shoppingItems.map((item) =>
-          item.pantryItemId === itemId ? { ...item, pantryItemId: null } : item
-        ),
       }));
     },
     [isSupabaseMode]
-  );
-
-  const confirmPantryItem = useCallback(
-    async (itemId: string) => {
-      const nowIso = new Date().toISOString();
-      await updatePantryItem(itemId, { lastConfirmedAt: nowIso, status: 'dispo' });
-    },
-    [updatePantryItem]
-  );
-
-  const confirmSuggestedStaples = useCallback(
-    async (names: string[]): Promise<number> => {
-      if (!activeHouseholdId || names.length === 0) return 0;
-      const nowIso = new Date().toISOString();
-
-      const uniqueCanonical: string[] = [];
-      const seenKeys = new Set<string>();
-      for (const rawName of names) {
-        const trimmed = rawName.trim();
-        if (!trimmed) continue;
-        const { canonicalName } = canonicalizeSingleName(trimmed);
-        const key = compareKey(canonicalName);
-        if (!key || seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        uniqueCanonical.push(canonicalName);
-      }
-
-      if (uniqueCanonical.length === 0) return 0;
-
-      const existingByKey = new Map<string, PantryItem>();
-      for (const item of pantryItems) {
-        existingByKey.set(compareKey(item.name), item);
-      }
-
-      const toUpdate: PantryItem[] = [];
-      const toInsertNames: string[] = [];
-
-      for (const canonicalName of uniqueCanonical) {
-        const match = existingByKey.get(compareKey(canonicalName));
-        if (match) {
-          toUpdate.push(match);
-        } else {
-          toInsertNames.push(canonicalName);
-        }
-      }
-
-      if (isSupabaseMode && supabase) {
-        const updatedMap = new Map<string, PantryItem>();
-        for (const existing of toUpdate) {
-          const { data } = await supabase
-            .from('pantry_items')
-            .update({
-              status: 'dispo',
-              is_staple: true,
-              last_confirmed_at: nowIso,
-              updated_at: nowIso,
-            })
-            .eq('id', existing.id)
-            .select(PANTRY_ITEM_SELECT)
-            .single();
-          if (data) {
-            const mapped = mapPantryItemRow(data as unknown as Record<string, unknown>);
-            updatedMap.set(mapped.id, mapped);
-          }
-        }
-
-        let insertedItems: PantryItem[] = [];
-        if (toInsertNames.length > 0) {
-          const { data } = await supabase
-            .from('pantry_items')
-            .insert(
-              toInsertNames.map((name) => ({
-                household_id: activeHouseholdId,
-                name,
-                quantity: null,
-                unit: null,
-                quantity_label: null,
-                status: 'dispo',
-                is_staple: true,
-                last_confirmed_at: nowIso,
-                updated_at: nowIso,
-              }))
-            )
-            .select(PANTRY_ITEM_SELECT);
-          if (data) {
-            insertedItems = data.map((row) =>
-              mapPantryItemRow(row as unknown as Record<string, unknown>)
-            );
-          }
-        }
-
-        const totalCount = updatedMap.size + insertedItems.length;
-        if (totalCount > 0) {
-          setSnapshot((prev) => ({
-            ...prev,
-            pantryItems: [
-              ...prev.pantryItems.map((p) => updatedMap.get(p.id) ?? p),
-              ...insertedItems,
-            ],
-          }));
-          showToast(
-            `${totalCount} ${totalCount > 1 ? 'basiques confirmés' : 'basique confirmé'} en cuisine`
-          );
-        }
-        return totalCount;
-      }
-
-      const updatedIds = new Set(toUpdate.map((u) => u.id));
-      const newItems: PantryItem[] = toInsertNames.map((name) => ({
-        id: generateId('pantry'),
-        householdId: activeHouseholdId,
-        name,
-        quantity: null,
-        unit: null,
-        quantityLabel: null,
-        status: 'dispo',
-        isStaple: true,
-        lastConfirmedAt: nowIso,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      }));
-
-      setSnapshot((prev) => ({
-        ...prev,
-        pantryItems: [
-          ...prev.pantryItems.map((p) =>
-            updatedIds.has(p.id)
-              ? {
-                  ...p,
-                  status: 'dispo' as PantryStatus,
-                  isStaple: true,
-                  lastConfirmedAt: nowIso,
-                  updatedAt: nowIso,
-                }
-              : p
-          ),
-          ...newItems,
-        ],
-      }));
-
-      const totalCount = toUpdate.length + newItems.length;
-      showToast(
-        `${totalCount} ${totalCount > 1 ? 'basiques confirmés' : 'basique confirmé'} en cuisine`
-      );
-      return totalCount;
-    },
-    [activeHouseholdId, pantryItems, isSupabaseMode, showToast]
   );
 
   // Shopping list & autocomplete history actions
@@ -1654,11 +1444,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
             canonical_name: canonicalName,
             prep_notes: [],
             sources: [],
-            availability: 'a_acheter',
-            pantry_item_id: null,
             needed_quantity: null,
             needed_unit: null,
-            forced_to_buy: true,
+            in_cart: true,
             category,
           })
           .select(SHOPPING_ITEM_SELECT)
@@ -1687,11 +1475,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         canonicalName,
         prepNotes: [],
         sources: [],
-        availability: 'a_acheter',
-        pantryItemId: null,
         neededQuantity: null,
         neededUnit: null,
-        forcedToBuy: true,
+        inCart: true,
         category,
       };
       setSnapshot((prev) => ({
@@ -1706,7 +1492,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const addRecipesToShopping = useCallback(
     async (sources: RecipeShoppingSource[]): Promise<ShoppingGenerationResult> => {
       if (!activeHouseholdId || sources.length === 0) {
-        return { toBuyCount: 0, inPantryCount: 0, totalProcessed: 0 };
+        return { missingCount: 0, inPantryCount: 0, totalProcessed: 0 };
       }
 
       const inputs: ShoppingAggregationInput[] = [];
@@ -1724,12 +1510,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
 
       if (inputs.length === 0) {
-        return { toBuyCount: 0, inPantryCount: 0, totalProcessed: 0 };
+        return { missingCount: 0, inPantryCount: 0, totalProcessed: 0 };
       }
 
       const aggregated = aggregateRecipeIngredients(inputs, pantryItems);
       if (aggregated.length === 0) {
-        return { toBuyCount: 0, inPantryCount: 0, totalProcessed: 0 };
+        return { missingCount: 0, inPantryCount: 0, totalProcessed: 0 };
       }
 
       const nowIso = new Date().toISOString();
@@ -1745,7 +1531,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const current = updatedMap.get(item.id) ?? item;
           const itemKey = compareKey(current.canonicalName || current.name);
           if (itemKey !== line.compare_key) return false;
-          if (current.availability !== line.availability) return false;
 
           const existingHasNum =
             current.neededQuantity !== undefined &&
@@ -1781,7 +1566,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
             neededUnit: merged.needed_unit,
             prepNotes: merged.prep_notes,
             sources: merged.sources,
-            pantryItemId: current.pantryItemId ?? line.pantry_item_id,
             category: current.category || line.category,
             updatedAt: nowIso,
           });
@@ -1798,11 +1582,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
             canonicalName: line.canonical_name,
             prepNotes: line.prep_notes,
             sources: line.sources,
-            availability: line.availability,
-            pantryItemId: line.pantry_item_id,
             neededQuantity: line.needed_quantity,
             neededUnit: line.needed_unit,
-            forcedToBuy: false,
+            inCart: false,
             category: line.category,
           });
         }
@@ -1819,7 +1601,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
               needed_unit: item.neededUnit ?? null,
               prep_notes: item.prepNotes ?? [],
               sources: item.sources ?? [],
-              pantry_item_id: item.pantryItemId ?? null,
               category: item.category ?? null,
               updated_at: nowIso,
             })
@@ -1847,11 +1628,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 canonical_name: item.canonicalName ?? null,
                 prep_notes: item.prepNotes ?? [],
                 sources: item.sources ?? [],
-                availability: item.availability,
-                pantry_item_id: item.pantryItemId ?? null,
                 needed_quantity: item.neededQuantity ?? null,
                 needed_unit: item.neededUnit ?? null,
-                forced_to_buy: false,
+                in_cart: false,
                 category: item.category ?? null,
               }))
             )
@@ -1891,19 +1670,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }));
       }
 
-      const toBuyCount = aggregated.filter((l) => l.availability === 'a_acheter').length;
-      const inPantryCount = aggregated.filter((l) => l.availability === 'deja_en_cuisine').length;
+      const missingCount = aggregated.filter((l) => !l.in_pantry).length;
+      const inPantryCount = aggregated.filter((l) => l.in_pantry).length;
       const totalProcessed = aggregated.length;
 
-      if (toBuyCount > 0 && inPantryCount > 0) {
-        showToast(`${toBuyCount} à acheter · ${inPantryCount} déjà en cuisine`);
-      } else if (toBuyCount > 0) {
-        showToast(`${toBuyCount} à acheter`);
+      if (missingCount > 0 && inPantryCount > 0) {
+        showToast(`${missingCount} manquant(s) · ${inPantryCount} en cuisine`);
+      } else if (missingCount > 0) {
+        showToast(`${missingCount} ingrédient(s) en attente`);
       } else if (inPantryCount > 0) {
         showToast(`${inPantryCount} déjà en cuisine`);
       }
 
-      return { toBuyCount, inPantryCount, totalProcessed };
+      return { missingCount, inPantryCount, totalProcessed };
     },
     [
       activeHouseholdId,
@@ -1984,8 +1763,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         await supabase
           .from('shopping_items')
           .update({
-            availability: 'a_acheter',
-            forced_to_buy: true,
+            in_cart: true,
             updated_at: nowIso,
           })
           .in('id', uniqueIds);
@@ -1996,8 +1774,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           idSet.has(i.id)
             ? {
                 ...i,
-                availability: 'a_acheter',
-                forcedToBuy: true,
+                inCart: true,
                 updatedAt: nowIso,
               }
             : i
@@ -2016,15 +1793,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (itemId: string) => {
       const target = snapshot.shoppingItems.find((i) => i.id === itemId);
       if (!target) return;
-      const nextInCart = !target.forcedToBuy;
+      const nextInCart = !target.inCart;
       const nowIso = new Date().toISOString();
 
       if (isSupabaseMode && supabase) {
         await supabase
           .from('shopping_items')
           .update({
-            forced_to_buy: nextInCart,
-            ...(nextInCart ? { availability: 'a_acheter' } : {}),
+            in_cart: nextInCart,
             updated_at: nowIso,
           })
           .eq('id', itemId);
@@ -2035,8 +1811,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           i.id === itemId
             ? {
                 ...i,
-                forcedToBuy: nextInCart,
-                ...(nextInCart ? { availability: 'a_acheter' as const } : {}),
+                inCart: nextInCart,
                 updatedAt: nowIso,
               }
             : i
@@ -2076,245 +1851,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
     showToast('Articles cochés supprimés');
   }, [activeHouseholdId, isSupabaseMode, showToast]);
-
-  // 4 Pantry <-> Shopping actions
-  const moveShoppingItemToBuy = useCallback(
-    async (itemId: string) => {
-      const target = snapshot.shoppingItems.find((i) => i.id === itemId);
-      if (!target) return;
-      const nowIso = new Date().toISOString();
-      const cleanedQty = stripQuantityNotices(target.quantity, [PANTRY_ASSUMED_NOTICE]);
-
-      if (isSupabaseMode && supabase) {
-        await supabase
-          .from('shopping_items')
-          .update({
-            availability: 'a_acheter',
-            forced_to_buy: true,
-            quantity: cleanedQty,
-            updated_at: nowIso,
-          })
-          .eq('id', itemId);
-      }
-
-      setSnapshot((prev) => ({
-        ...prev,
-        shoppingItems: prev.shoppingItems.map((i) =>
-          i.id === itemId
-            ? {
-                ...i,
-                availability: 'a_acheter',
-                forcedToBuy: true,
-                quantity: cleanedQty,
-                updatedAt: nowIso,
-              }
-            : i
-        ),
-      }));
-    },
-    [snapshot.shoppingItems, isSupabaseMode]
-  );
-
-  const markShoppingItemOutOfStock = useCallback(
-    async (itemId: string) => {
-      const target = snapshot.shoppingItems.find((i) => i.id === itemId);
-      if (!target || !activeHouseholdId) return;
-      const nowIso = new Date().toISOString();
-
-      let linkedPantryId = target.pantryItemId ?? null;
-      const existingById = linkedPantryId
-        ? pantryItems.find((p) => p.id === linkedPantryId)
-        : undefined;
-
-      if (existingById) {
-        await updatePantryItem(existingById.id, {
-          status: 'fini',
-          lastConfirmedAt: nowIso,
-        });
-        linkedPantryId = existingById.id;
-      } else {
-        const upserted = await upsertPantryItem({
-          name: target.canonicalName || target.name,
-          status: 'fini',
-        });
-        linkedPantryId = upserted?.id ?? linkedPantryId;
-      }
-
-      const cleanedQty = stripQuantityNotices(target.quantity, [
-        PANTRY_ASSUMED_NOTICE,
-        RUNNING_LOW_NOTICE,
-      ]);
-
-      if (isSupabaseMode && supabase) {
-        await supabase
-          .from('shopping_items')
-          .update({
-            availability: 'a_acheter',
-            forced_to_buy: false,
-            pantry_item_id: linkedPantryId,
-            quantity: cleanedQty,
-            updated_at: nowIso,
-          })
-          .eq('id', itemId);
-      }
-
-      setSnapshot((prev) => ({
-        ...prev,
-        shoppingItems: prev.shoppingItems.map((i) =>
-          i.id === itemId
-            ? {
-                ...i,
-                availability: 'a_acheter',
-                forcedToBuy: false,
-                pantryItemId: linkedPantryId,
-                quantity: cleanedQty,
-                updatedAt: nowIso,
-              }
-            : i
-        ),
-      }));
-    },
-    [
-      snapshot.shoppingItems,
-      activeHouseholdId,
-      pantryItems,
-      updatePantryItem,
-      upsertPantryItem,
-      isSupabaseMode,
-    ]
-  );
-
-  const markShoppingItemRunningLow = useCallback(
-    async (itemId: string) => {
-      const target = snapshot.shoppingItems.find((i) => i.id === itemId);
-      if (!target || !activeHouseholdId) return;
-      const nowIso = new Date().toISOString();
-
-      let linkedPantryId = target.pantryItemId ?? null;
-      const existingById = linkedPantryId
-        ? pantryItems.find((p) => p.id === linkedPantryId)
-        : undefined;
-
-      if (existingById) {
-        await updatePantryItem(existingById.id, {
-          status: 'bientot_fini',
-          lastConfirmedAt: nowIso,
-        });
-        linkedPantryId = existingById.id;
-      } else {
-        const upserted = await upsertPantryItem({
-          name: target.canonicalName || target.name,
-          status: 'bientot_fini',
-        });
-        linkedPantryId = upserted?.id ?? linkedPantryId;
-      }
-
-      const withoutAssumed = stripQuantityNotices(target.quantity, [PANTRY_ASSUMED_NOTICE]);
-      const nextQty = appendQuantityNotice(withoutAssumed, RUNNING_LOW_NOTICE);
-
-      if (isSupabaseMode && supabase) {
-        await supabase
-          .from('shopping_items')
-          .update({
-            availability: 'a_acheter',
-            forced_to_buy: false,
-            pantry_item_id: linkedPantryId,
-            quantity: nextQty,
-            updated_at: nowIso,
-          })
-          .eq('id', itemId);
-      }
-
-      setSnapshot((prev) => ({
-        ...prev,
-        shoppingItems: prev.shoppingItems.map((i) =>
-          i.id === itemId
-            ? {
-                ...i,
-                availability: 'a_acheter',
-                forcedToBuy: false,
-                pantryItemId: linkedPantryId,
-                quantity: nextQty,
-                updatedAt: nowIso,
-              }
-            : i
-        ),
-      }));
-    },
-    [
-      snapshot.shoppingItems,
-      activeHouseholdId,
-      pantryItems,
-      updatePantryItem,
-      upsertPantryItem,
-      isSupabaseMode,
-    ]
-  );
-
-  const confirmShoppingItemInPantry = useCallback(
-    async (itemId: string) => {
-      const target = snapshot.shoppingItems.find((i) => i.id === itemId);
-      if (!target || !activeHouseholdId) return;
-      const nowIso = new Date().toISOString();
-
-      let linkedPantryId = target.pantryItemId ?? null;
-      const existingById = linkedPantryId
-        ? pantryItems.find((p) => p.id === linkedPantryId)
-        : undefined;
-
-      if (existingById) {
-        await updatePantryItem(existingById.id, {
-          status: 'dispo',
-          lastConfirmedAt: nowIso,
-        });
-        linkedPantryId = existingById.id;
-      } else {
-        const created = await upsertPantryItem({
-          name: target.canonicalName || target.name,
-          status: 'dispo',
-          isStaple: true,
-        });
-        linkedPantryId = created?.id ?? linkedPantryId;
-      }
-
-      const cleanedQty = stripQuantityNotices(target.quantity, [PANTRY_ASSUMED_NOTICE]);
-
-      if (isSupabaseMode && supabase) {
-        await supabase
-          .from('shopping_items')
-          .update({
-            availability: 'deja_en_cuisine',
-            pantry_item_id: linkedPantryId,
-            quantity: cleanedQty,
-            updated_at: nowIso,
-          })
-          .eq('id', itemId);
-      }
-
-      setSnapshot((prev) => ({
-        ...prev,
-        shoppingItems: prev.shoppingItems.map((i) =>
-          i.id === itemId
-            ? {
-                ...i,
-                availability: 'deja_en_cuisine',
-                pantryItemId: linkedPantryId,
-                quantity: cleanedQty,
-                updatedAt: nowIso,
-              }
-            : i
-        ),
-      }));
-    },
-    [
-      snapshot.shoppingItems,
-      activeHouseholdId,
-      pantryItems,
-      updatePantryItem,
-      upsertPantryItem,
-      isSupabaseMode,
-    ]
-  );
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -2365,8 +1901,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       upsertPantryItem,
       updatePantryItem,
       deletePantryItem,
-      confirmPantryItem,
-      confirmSuggestedStaples,
 
       shoppingItems,
       shoppingHistory,
@@ -2379,11 +1913,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       togglePendingIngredientInCart,
       deleteShoppingItem,
       clearCheckedShoppingItems,
-
-      moveShoppingItemToBuy,
-      markShoppingItemOutOfStock,
-      markShoppingItemRunningLow,
-      confirmShoppingItemInPantry,
     }),
     [
       isSupabaseMode,
@@ -2424,8 +1953,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       upsertPantryItem,
       updatePantryItem,
       deletePantryItem,
-      confirmPantryItem,
-      confirmSuggestedStaples,
       shoppingItems,
       shoppingHistory,
       addShoppingItem,
@@ -2437,10 +1964,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       togglePendingIngredientInCart,
       deleteShoppingItem,
       clearCheckedShoppingItems,
-      moveShoppingItemToBuy,
-      markShoppingItemOutOfStock,
-      markShoppingItemRunningLow,
-      confirmShoppingItemInPantry,
     ]
   );
 

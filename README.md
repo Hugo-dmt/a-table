@@ -182,24 +182,49 @@ curl -sS -X PATCH "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/meal-
   }'
 ```
 
-### 6. Liste de courses & historique (`/shopping-items`, `/shopping-history`)
+### 6. Mes produits (`/pantry`)
+
+La présence d'une ligne dans `pantry_items` signifie que le produit est en cuisine ; son absence signifie qu'il est manquant (aucun statut intermédiaire).
+
+- `GET /pantry` : liste les produits présents chez le foyer (paramètre optionnel `q`).
+- `POST /pantry` : objet ou tableau. Upsert idempotent par nom canonique (normalisé côté serveur). Champs : `name` (requis), `quantity` (optionnel), `unit` (optionnel), `quantity_label` (optionnel).
+- `PATCH /pantry/:id` : met à jour `quantity`, `unit`, `quantity_label`.
+
+```bash
+curl -sS "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/pantry" \
+  -H "x-api-key: <MUSE_API_KEY>"
+```
+
+### 7. En attente, Courses & historique (`/shopping-items`, `/shopping-history`)
 
 Format d'`external_id` recommandé pour Muse :
-- `muse:YYYY-Www:slug-produit` (pour les courses de la semaine)
+- `muse:YYYY-Www:slug-produit` (pour les ingrédients de la semaine)
 - `muse:must-have:slug-produit` (pour les récurrents du foyer)
 
 #### Lister les articles (`GET /shopping-items`)
 
-Paramètres optionnels : `checked=true|false`, `include_archived=true|false` (défaut `false`), `q`.
+Paramètres optionnels : `checked=true|false`, `in_cart=true|false`, `in_pantry=true|false`, `include_archived=true|false` (défaut `false`), `q`.
+Chaque article retourne `in_cart` (dans *Courses* ou encore *En attente*) et `in_pantry` (calculé en direct depuis `pantry_items`).
 
 ```bash
 curl -sS "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-items?checked=false" \
   -H "x-api-key: <MUSE_API_KEY>"
 ```
 
+#### Générer depuis des recettes ou une semaine (`POST /shopping-items/from-recipes`)
+
+Normalise, fusionne les doublons et crée des lignes *En attente* (`in_cart: false`), avec `in_pantry` calculé strictement depuis `pantry_items` (jamais présumé).
+
+```bash
+curl -sS -X POST "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-items/from-recipes" \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: <MUSE_API_KEY>" \
+  -d '{ "week": "2026-W51" }'
+```
+
 #### Ajouter / réactiver des articles en masse (`POST /shopping-items`)
 
-Upsert sur `(household_id, external_id)`, réactive automatiquement (`archived_at = null`) et alimente `shopping_history`.
+Upsert sur `(household_id, external_id)`, réactive automatiquement (`archived_at = null`) et alimente `shopping_history`. Par défaut `in_cart: true` (ajout direct dans *Courses*).
 
 ```bash
 curl -sS -X POST "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-items" \
@@ -210,16 +235,9 @@ curl -sS -X POST "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shoppi
       "external_id": "muse:2026-W51:rigatoni",
       "name": "Rigatoni",
       "quantity": "500 g",
-      "category": "Épicerie",
+      "category": "Pâtes, riz & céréales",
       "source": "Menu semaine 51",
-      "checked": false
-    },
-    {
-      "external_id": "muse:must-have:skyr-nature",
-      "name": "Skyr nature",
-      "quantity": "2 pots",
-      "category": "Frais",
-      "source": "Récurrent foyer",
+      "in_cart": true,
       "checked": false
     }
   ]'
@@ -227,13 +245,13 @@ curl -sS -X POST "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shoppi
 
 #### Cocher ou modifier un article (`PATCH /shopping-items/:id`)
 
-Champs autorisés : `name`, `quantity`, `category`, `source`, `checked`.
+Champs autorisés : `name`, `canonical_name`, `quantity`, `category`, `source`, `prep_notes`, `sources`, `needed_quantity`, `needed_unit`, `in_cart`, `checked`.
 
 ```bash
 curl -sS -X PATCH "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-items/<ITEM_UUID>" \
   -H "Content-Type: application/json" \
   -H "x-api-key: <MUSE_API_KEY>" \
-  -d '{ "checked": true }'
+  -d '{ "in_cart": true }'
 ```
 
 #### Archiver tous les articles cochés (`POST /shopping-items/archive-checked`)
@@ -249,5 +267,6 @@ curl -sS -X POST "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shoppi
 curl -sS "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-history?q=skyr&limit=20" \
   -H "x-api-key: <MUSE_API_KEY>"
 ```
+
 
 

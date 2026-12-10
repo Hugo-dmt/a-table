@@ -97,8 +97,7 @@ create table if not exists public.pantry_items (
   quantity numeric null,
   unit text null,
   quantity_label text null,
-  status text not null default 'dispo' check (status in ('dispo', 'bientot_fini', 'fini')),
-  is_staple boolean not null default true,
+  is_staple boolean not null default false,
   last_confirmed_at timestamptz null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -116,11 +115,9 @@ create table if not exists public.shopping_items (
   source text,
   prep_notes text[] not null default '{}',
   sources text[] not null default '{}',
-  availability text not null default 'a_acheter' check (availability in ('a_acheter', 'deja_en_cuisine')),
-  pantry_item_id uuid null references public.pantry_items (id) on delete set null,
   needed_quantity numeric null,
   needed_unit text null,
-  forced_to_buy boolean not null default false,
+  in_cart boolean not null default false,
   checked boolean not null default false,
   archived_at timestamptz,
   created_at timestamptz not null default now(),
@@ -153,9 +150,6 @@ create unique index if not exists idx_recipes_household_external_id
   on public.recipes (household_id, external_id)
   where external_id is not null;
 
-create index if not exists idx_pantry_items_household_status
-  on public.pantry_items (household_id, status);
-
 create index if not exists idx_shopping_items_household
   on public.shopping_items (household_id, checked, created_at desc);
 
@@ -166,8 +160,8 @@ create unique index if not exists idx_shopping_items_household_external_id
 create index if not exists idx_shopping_items_household_archived_checked_created
   on public.shopping_items (household_id, archived_at, checked, created_at);
 
-create index if not exists idx_shopping_items_household_availability_archived
-  on public.shopping_items (household_id, availability, archived_at);
+create index if not exists idx_shopping_items_household_in_cart_archived
+  on public.shopping_items (household_id, in_cart, archived_at);
 
 create index if not exists idx_shopping_items_household_canonical_active
   on public.shopping_items (household_id, canonical_name)

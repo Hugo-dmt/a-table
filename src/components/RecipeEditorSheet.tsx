@@ -71,7 +71,6 @@ interface IngredientDraft {
   prepNote: string;
   optional: boolean;
   alternativeName: string;
-  pantryAssumed?: boolean;
 }
 
 function makeTempId(prefix: string): string {
@@ -147,7 +146,6 @@ function RecipeEditorForm({
           prepNote: ing.prep_note ?? '',
           optional: Boolean(ing.optional),
           alternativeName: ing.alternative_name ?? '',
-          pantryAssumed: ing.pantry_assumed,
         }))
       : [emptyIngredient()]
   );
@@ -255,7 +253,6 @@ function RecipeEditorForm({
           prep_note: row.prepNote.trim() || null,
           optional: row.optional,
           alternative_name: row.alternativeName.trim() || null,
-          pantry_assumed: row.pantryAssumed,
         };
       });
 

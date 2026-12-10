@@ -5,15 +5,12 @@ import {
   buildDeterministicExternalId,
   canonicalizeSingleName,
   compareKey,
-  evaluatePantryAvailability,
-  isAssumedPantryStaple,
+  isInPantry,
   normalizeIngredientsList,
   type NormalizedIngredient,
   type PantryItemLike,
-  type PantryStatus,
   type RawIngredientLike,
   type ShoppingAggregationInput,
-  type ShoppingAvailability,
 } from '../_shared/ingredients.ts';
 
 const ALLOWED_STATUSES = ['a_tester', 'favorite', 'archivee', 'a_completer'] as const;
@@ -21,17 +18,6 @@ type RecipeStatus = (typeof ALLOWED_STATUSES)[number];
 
 const ALLOWED_EFFORTS = ['express', 'semaine', 'plaisir'] as const;
 type RecipeEffort = (typeof ALLOWED_EFFORTS)[number];
-
-const ALLOWED_PANTRY_STATUSES: readonly PantryStatus[] = [
-  'dispo',
-  'bientot_fini',
-  'fini',
-];
-
-const ALLOWED_AVAILABILITIES: readonly ShoppingAvailability[] = [
-  'a_acheter',
-  'deja_en_cuisine',
-];
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -74,7 +60,6 @@ const INGREDIENT_ALLOWED_KEYS = new Set([
   'prep_note',
   'optional',
   'alternative_name',
-  'pantry_assumed',
 ]);
 
 const PATCH_ALLOWED_KEYS = new Set(['rating', 'status', 'notes', 'tags']);
@@ -328,17 +313,6 @@ function validateIngredients(
       alternative_name = raw.alternative_name.trim() || null;
     }
 
-    let pantry_assumed: boolean | undefined;
-    if (raw.pantry_assumed !== undefined) {
-      if (typeof raw.pantry_assumed !== 'boolean') {
-        return {
-          ok: false,
-          error: `'ingredients[${i}].pantry_assumed' doit être un booléen.`,
-        };
-      }
-      pantry_assumed = raw.pantry_assumed;
-    }
-
     rawResult.push({
       id,
       name: raw.name.trim(),
@@ -347,7 +321,6 @@ function validateIngredients(
       prep_note,
       optional,
       alternative_name,
-      pantry_assumed,
     });
   }
 
@@ -1850,7 +1823,6 @@ const PANTRY_POST_ALLOWED_KEYS = new Set([
   'quantity',
   'unit',
   'quantity_label',
-  'status',
   'is_staple',
 ]);
 
@@ -1858,23 +1830,18 @@ const PANTRY_PATCH_ALLOWED_KEYS = new Set([
   'quantity',
   'unit',
   'quantity_label',
-  'status',
   'is_staple',
 ]);
 
-interface PantryItemSummaryRow {
+interface PantryItemDbRow {
   id: string;
+  household_id: string;
   name: string;
   quantity: number | null;
   unit: string | null;
   quantity_label: string | null;
-  status: PantryStatus;
-  last_confirmed_at: string | null;
-}
-
-interface PantryItemDbRow extends PantryItemSummaryRow {
-  household_id: string;
   is_staple: boolean;
+  last_confirmed_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1884,7 +1851,6 @@ interface ValidatedPantryPost {
   quantity: number | null;
   unit: string | null;
   quantity_label: string | null;
-  status: PantryStatus;
   is_staple: boolean;
 }
 
@@ -1892,12 +1858,11 @@ interface ValidatedPantryPatch {
   quantity?: number | null;
   unit?: string | null;
   quantity_label?: string | null;
-  status?: PantryStatus;
   is_staple?: boolean;
 }
 
 const PANTRY_ITEM_SELECT =
-  'id, household_id, name, quantity, unit, quantity_label, status, is_staple, last_confirmed_at, created_at, updated_at';
+  'id, household_id, name, quantity, unit, quantity_label, is_staple, last_confirmed_at, created_at, updated_at';
 
 function cleanText(value: string): string {
   return value.trim().replace(/\s+/g, ' ');
@@ -1910,24 +1875,8 @@ function serializePantryItem(row: PantryItemDbRow) {
     quantity: row.quantity !== null && row.quantity !== undefined ? Number(row.quantity) : null,
     unit: row.unit ?? null,
     quantity_label: row.quantity_label ?? null,
-    status: row.status,
-    is_staple: Boolean(row.is_staple),
-    last_confirmed_at: row.last_confirmed_at ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
-  };
-}
-
-function serializePantrySummary(row: PantryItemSummaryRow | null | undefined) {
-  if (!row) return null;
-  return {
-    id: row.id,
-    name: row.name,
-    quantity: row.quantity !== null && row.quantity !== undefined ? Number(row.quantity) : null,
-    unit: row.unit ?? null,
-    quantity_label: row.quantity_label ?? null,
-    status: row.status,
-    last_confirmed_at: row.last_confirmed_at ?? null,
   };
 }
 
@@ -1937,7 +1886,7 @@ async function fetchHouseholdPantryItems(
 ): Promise<PantryItemLike[]> {
   const { data, error } = await admin
     .from('pantry_items')
-    .select('id, name, quantity, unit, quantity_label, status, is_staple, last_confirmed_at')
+    .select('id, name, quantity, unit, quantity_label')
     .eq('household_id', householdId);
 
   if (error) {
@@ -1951,9 +1900,6 @@ async function fetchHouseholdPantryItems(
       row.quantity !== null && row.quantity !== undefined ? Number(row.quantity) : null,
     unit: (row.unit as string | null) ?? null,
     quantity_label: (row.quantity_label as string | null) ?? null,
-    status: row.status as PantryStatus,
-    is_staple: Boolean(row.is_staple),
-    last_confirmed_at: (row.last_confirmed_at as string | null) ?? null,
   }));
 }
 
@@ -2003,21 +1949,7 @@ function validatePantryPost(
     quantity_label = cleaned.length > 0 ? cleaned : null;
   }
 
-  let status: PantryStatus = 'dispo';
-  if (raw.status !== undefined) {
-    if (
-      typeof raw.status !== 'string' ||
-      !(ALLOWED_PANTRY_STATUSES as readonly string[]).includes(raw.status)
-    ) {
-      return {
-        ok: false,
-        error: `${prefix}'status' doit être parmi : ${ALLOWED_PANTRY_STATUSES.join(', ')}.`,
-      };
-    }
-    status = raw.status as PantryStatus;
-  }
-
-  let is_staple = true;
+  let is_staple = false;
   if (raw.is_staple !== undefined) {
     if (typeof raw.is_staple !== 'boolean') {
       return { ok: false, error: `${prefix}'is_staple' doit être un booléen.` };
@@ -2034,7 +1966,6 @@ function validatePantryPost(
       quantity,
       unit,
       quantity_label,
-      status,
       is_staple,
     },
   };
@@ -2050,7 +1981,7 @@ function validatePantryPatch(
   if (keys.length === 0) {
     return {
       ok: false,
-      error: 'Au moins un champ parmi quantity, unit, quantity_label, status ou is_staple est requis.',
+      error: 'Au moins un champ parmi quantity, unit, quantity_label ou is_staple est requis.',
     };
   }
   for (const key of keys) {
@@ -2096,19 +2027,6 @@ function validatePantryPatch(
     }
   }
 
-  if ('status' in raw) {
-    if (
-      typeof raw.status !== 'string' ||
-      !(ALLOWED_PANTRY_STATUSES as readonly string[]).includes(raw.status)
-    ) {
-      return {
-        ok: false,
-        error: `'status' doit être parmi : ${ALLOWED_PANTRY_STATUSES.join(', ')}.`,
-      };
-    }
-    out.status = raw.status as PantryStatus;
-  }
-
   if ('is_staple' in raw) {
     if (typeof raw.is_staple !== 'boolean') {
       return { ok: false, error: `'is_staple' doit être un booléen.` };
@@ -2127,31 +2045,18 @@ async function handleGetPantry(
   if (url.searchParams.has('household_id')) {
     return errorResponse("Paramètre 'household_id' non autorisé.", 400);
   }
-
-  const statusParam = url.searchParams.get('status')?.trim();
-  const qParam = url.searchParams.get('q')?.trim();
-
-  if (
-    statusParam &&
-    !(ALLOWED_PANTRY_STATUSES as readonly string[]).includes(statusParam)
-  ) {
-    return errorResponse(
-      `Paramètre 'status' invalide. Valeurs autorisées : ${ALLOWED_PANTRY_STATUSES.join(', ')}.`,
-      400
-    );
+  if (url.searchParams.has('status')) {
+    return errorResponse("Paramètre 'status' supprimé (présence dans /pantry = produit en cuisine).", 400);
   }
 
-  let query = admin
+  const qParam = url.searchParams.get('q')?.trim();
+
+  const { data, error } = await admin
     .from('pantry_items')
     .select(PANTRY_ITEM_SELECT)
     .eq('household_id', householdId)
     .order('name', { ascending: true });
 
-  if (statusParam) {
-    query = query.eq('status', statusParam);
-  }
-
-  const { data, error } = await query;
   if (error) {
     return errorResponse('Erreur lors de la lecture du garde-manger.', 500);
   }
@@ -2227,7 +2132,6 @@ async function handlePostPantry(
   const results: Array<{
     id: string;
     name: string;
-    status: PantryStatus;
     action: 'created' | 'updated';
   }> = [];
 
@@ -2238,7 +2142,6 @@ async function handlePostPantry(
       quantity: item.quantity,
       unit: item.unit,
       quantity_label: item.quantity_label,
-      status: item.status,
       is_staple: item.is_staple,
       last_confirmed_at: nowIso,
     };
@@ -2250,7 +2153,7 @@ async function handlePostPantry(
         .update(dbPayload)
         .eq('id', existingId)
         .eq('household_id', householdId)
-        .select('id, name, status')
+        .select('id, name')
         .single();
 
       if (updateError || !updated) {
@@ -2259,14 +2162,13 @@ async function handlePostPantry(
       results.push({
         id: updated.id as string,
         name: updated.name as string,
-        status: updated.status as PantryStatus,
         action: 'updated',
       });
     } else {
       const { data: inserted, error: insertError } = await admin
         .from('pantry_items')
         .insert(dbPayload)
-        .select('id, name, status')
+        .select('id, name')
         .single();
 
       if (insertError || !inserted) {
@@ -2275,7 +2177,6 @@ async function handlePostPantry(
       results.push({
         id: inserted.id as string,
         name: inserted.name as string,
-        status: inserted.status as PantryStatus,
         action: 'created',
       });
     }
@@ -2365,10 +2266,9 @@ const SHOPPING_POST_ALLOWED_KEYS = new Set([
   'source',
   'prep_notes',
   'sources',
-  'availability',
   'needed_quantity',
   'needed_unit',
-  'forced_to_buy',
+  'in_cart',
   'checked',
 ]);
 
@@ -2380,10 +2280,9 @@ const SHOPPING_PATCH_ALLOWED_KEYS = new Set([
   'source',
   'prep_notes',
   'sources',
-  'availability',
   'needed_quantity',
   'needed_unit',
-  'forced_to_buy',
+  'in_cart',
   'checked',
 ]);
 
@@ -2405,16 +2304,13 @@ interface ShoppingItemDbRow {
   source: string | null;
   prep_notes: string[] | null;
   sources: string[] | null;
-  availability: ShoppingAvailability;
-  pantry_item_id: string | null;
   needed_quantity: number | null;
   needed_unit: string | null;
-  forced_to_buy: boolean;
+  in_cart: boolean;
   checked: boolean;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
-  pantry_items?: PantryItemSummaryRow | null;
 }
 
 interface ValidatedShoppingPost {
@@ -2426,10 +2322,9 @@ interface ValidatedShoppingPost {
   source: string | null;
   prep_notes: string[];
   sources: string[];
-  availability?: ShoppingAvailability;
   needed_quantity: number | null;
   needed_unit: string | null;
-  forced_to_buy: boolean;
+  in_cart: boolean;
   checked: boolean;
 }
 
@@ -2441,10 +2336,9 @@ interface ValidatedShoppingPatch {
   source?: string | null;
   prep_notes?: string[];
   sources?: string[];
-  availability?: ShoppingAvailability;
   needed_quantity?: number | null;
   needed_unit?: string | null;
-  forced_to_buy?: boolean;
+  in_cart?: boolean;
   checked?: boolean;
 }
 
@@ -2459,46 +2353,35 @@ const SHOPPING_ITEM_SELECT = `
   source,
   prep_notes,
   sources,
-  availability,
-  pantry_item_id,
   needed_quantity,
   needed_unit,
-  forced_to_buy,
+  in_cart,
   checked,
   archived_at,
   created_at,
-  updated_at,
-  pantry_items (
-    id,
-    name,
-    quantity,
-    unit,
-    quantity_label,
-    status,
-    last_confirmed_at
-  )
+  updated_at
 `;
 
-function serializeShoppingItem(row: ShoppingItemDbRow) {
+function serializeShoppingItem(row: ShoppingItemDbRow, pantryItems: PantryItemLike[]) {
+  const canonicalName =
+    row.canonical_name ?? canonicalizeSingleName(row.name).canonicalName;
   return {
     id: row.id,
     external_id: row.external_id,
     name: row.name,
-    canonical_name: row.canonical_name ?? canonicalizeSingleName(row.name).canonicalName,
+    canonical_name: canonicalName,
     quantity: row.quantity ?? '',
     category: row.category ?? null,
     source: row.source ?? null,
     prep_notes: Array.isArray(row.prep_notes) ? row.prep_notes : [],
     sources: Array.isArray(row.sources) ? row.sources : [],
-    availability: row.availability ?? 'a_acheter',
     needed_quantity:
       row.needed_quantity !== null && row.needed_quantity !== undefined
         ? Number(row.needed_quantity)
         : null,
     needed_unit: row.needed_unit ?? null,
-    forced_to_buy: Boolean(row.forced_to_buy),
-    pantry_item_id: row.pantry_item_id ?? null,
-    pantry: serializePantrySummary(row.pantry_items),
+    in_cart: Boolean(row.in_cart),
+    in_pantry: isInPantry(canonicalName, pantryItems),
     checked: Boolean(row.checked),
     archived_at: row.archived_at ?? null,
     created_at: row.created_at,
@@ -2597,20 +2480,6 @@ function validateShoppingPost(
     sources = srcRes.value;
   }
 
-  let availability: ShoppingAvailability | undefined;
-  if (raw.availability !== undefined) {
-    if (
-      typeof raw.availability !== 'string' ||
-      !(ALLOWED_AVAILABILITIES as readonly string[]).includes(raw.availability)
-    ) {
-      return {
-        ok: false,
-        error: `${prefix}'availability' doit être parmi : ${ALLOWED_AVAILABILITIES.join(', ')}.`,
-      };
-    }
-    availability = raw.availability as ShoppingAvailability;
-  }
-
   let needed_quantity: number | null = null;
   if (raw.needed_quantity !== undefined && raw.needed_quantity !== null) {
     if (typeof raw.needed_quantity !== 'number' || !Number.isFinite(raw.needed_quantity)) {
@@ -2628,12 +2497,13 @@ function validateShoppingPost(
     needed_unit = cleaned.length > 0 ? cleaned : null;
   }
 
-  let forced_to_buy = false;
-  if (raw.forced_to_buy !== undefined) {
-    if (typeof raw.forced_to_buy !== 'boolean') {
-      return { ok: false, error: `${prefix}'forced_to_buy' doit être un booléen.` };
+  // Direct POST /shopping-items defaults to in_cart = true unless explicitly false
+  let in_cart = true;
+  if (raw.in_cart !== undefined) {
+    if (typeof raw.in_cart !== 'boolean') {
+      return { ok: false, error: `${prefix}'in_cart' doit être un booléen.` };
     }
-    forced_to_buy = raw.forced_to_buy;
+    in_cart = raw.in_cart;
   }
 
   let checked = false;
@@ -2655,10 +2525,9 @@ function validateShoppingPost(
       source,
       prep_notes,
       sources,
-      availability,
       needed_quantity,
       needed_unit,
-      forced_to_buy,
+      in_cart,
       checked,
     },
   };
@@ -2675,7 +2544,7 @@ function validateShoppingPatch(
     return {
       ok: false,
       error:
-        'Au moins un champ autorisé est requis (name, canonical_name, quantity, category, source, prep_notes, sources, availability, needed_quantity, needed_unit, forced_to_buy, checked).',
+        'Au moins un champ autorisé est requis (name, canonical_name, quantity, category, source, prep_notes, sources, needed_quantity, needed_unit, in_cart, checked).',
     };
   }
   for (const key of keys) {
@@ -2747,19 +2616,6 @@ function validateShoppingPatch(
     out.sources = srcRes.value;
   }
 
-  if ('availability' in raw) {
-    if (
-      typeof raw.availability !== 'string' ||
-      !(ALLOWED_AVAILABILITIES as readonly string[]).includes(raw.availability)
-    ) {
-      return {
-        ok: false,
-        error: `'availability' doit être parmi : ${ALLOWED_AVAILABILITIES.join(', ')}.`,
-      };
-    }
-    out.availability = raw.availability as ShoppingAvailability;
-  }
-
   if ('needed_quantity' in raw) {
     if (raw.needed_quantity === null) {
       out.needed_quantity = null;
@@ -2781,11 +2637,11 @@ function validateShoppingPatch(
     }
   }
 
-  if ('forced_to_buy' in raw) {
-    if (typeof raw.forced_to_buy !== 'boolean') {
-      return { ok: false, error: `'forced_to_buy' doit être un booléen.` };
+  if ('in_cart' in raw) {
+    if (typeof raw.in_cart !== 'boolean') {
+      return { ok: false, error: `'in_cart' doit être un booléen.` };
     }
-    out.forced_to_buy = raw.forced_to_buy;
+    out.in_cart = raw.in_cart;
   }
 
   if ('checked' in raw) {
@@ -2874,6 +2730,12 @@ async function handleGetShoppingItems(
   if (url.searchParams.has('household_id')) {
     return errorResponse("Paramètre 'household_id' non autorisé.", 400);
   }
+  if (url.searchParams.has('availability')) {
+    return errorResponse(
+      "Paramètre 'availability' supprimé. Utilisez 'in_cart=true|false' ou 'in_pantry=true|false'.",
+      400
+    );
+  }
 
   const checkedParsed = parseBooleanParam(url.searchParams.get('checked'), 'checked');
   if (!checkedParsed.ok) return errorResponse(checkedParsed.error, 400);
@@ -2884,16 +2746,11 @@ async function handleGetShoppingItems(
   );
   if (!includeArchivedParsed.ok) return errorResponse(includeArchivedParsed.error, 400);
 
-  const availabilityParam = url.searchParams.get('availability')?.trim();
-  if (
-    availabilityParam &&
-    !(ALLOWED_AVAILABILITIES as readonly string[]).includes(availabilityParam)
-  ) {
-    return errorResponse(
-      `Paramètre 'availability' invalide. Valeurs autorisées : ${ALLOWED_AVAILABILITIES.join(', ')}.`,
-      400
-    );
-  }
+  const inCartParsed = parseBooleanParam(url.searchParams.get('in_cart'), 'in_cart');
+  if (!inCartParsed.ok) return errorResponse(inCartParsed.error, 400);
+
+  const inPantryParsed = parseBooleanParam(url.searchParams.get('in_pantry'), 'in_pantry');
+  if (!inPantryParsed.ok) return errorResponse(inPantryParsed.error, 400);
 
   const includeArchived = includeArchivedParsed.value ?? false;
   const qParam = url.searchParams.get('q')?.trim();
@@ -2909,16 +2766,25 @@ async function handleGetShoppingItems(
   if (checkedParsed.value !== undefined) {
     query = query.eq('checked', checkedParsed.value);
   }
-  if (availabilityParam) {
-    query = query.eq('availability', availabilityParam);
+  if (inCartParsed.value !== undefined) {
+    query = query.eq('in_cart', inCartParsed.value);
   }
 
-  const { data, error } = await query;
+  const [{ data, error }, pantryItems] = await Promise.all([
+    query,
+    fetchHouseholdPantryItems(admin, householdId),
+  ]);
   if (error) {
     return errorResponse('Erreur lors de la lecture de la liste de courses.', 500);
   }
 
-  let items = ((data ?? []) as unknown as ShoppingItemDbRow[]).map(serializeShoppingItem);
+  let items = ((data ?? []) as unknown as ShoppingItemDbRow[]).map((row) =>
+    serializeShoppingItem(row, pantryItems)
+  );
+
+  if (inPantryParsed.value !== undefined) {
+    items = items.filter((item) => item.in_pantry === inPantryParsed.value);
+  }
 
   if (qParam) {
     const needle = qParam.toLowerCase();
@@ -3017,24 +2883,14 @@ async function handlePostShoppingItems(
   const results: Array<{
     id: string;
     external_id: string;
-    availability: ShoppingAvailability;
+    in_cart: boolean;
+    in_pantry: boolean;
     action: 'created' | 'updated';
   }> = [];
   const historyNamesToRecord: string[] = [];
 
   for (const item of validated) {
-    const pantryEval = evaluatePantryAvailability(
-      item.canonical_name,
-      isAssumedPantryStaple(item.canonical_name),
-      pantryItems
-    );
-
-    const resolvedAvailability: ShoppingAvailability =
-      item.availability !== undefined
-        ? item.availability
-        : item.forced_to_buy
-          ? 'a_acheter'
-          : pantryEval.availability;
+    const inPantry = isInPantry(item.canonical_name, pantryItems);
 
     const dbPayload = {
       household_id: householdId,
@@ -3046,11 +2902,9 @@ async function handlePostShoppingItems(
       source: item.source ?? (item.sources[0] ?? null),
       prep_notes: item.prep_notes,
       sources: item.sources,
-      availability: resolvedAvailability,
-      pantry_item_id: pantryEval.pantryItemId,
       needed_quantity: item.needed_quantity,
       needed_unit: item.needed_unit,
-      forced_to_buy: item.forced_to_buy,
+      in_cart: item.in_cart,
       checked: item.checked,
       archived_at: null,
     };
@@ -3074,7 +2928,8 @@ async function handlePostShoppingItems(
       results.push({
         id: updated.id as string,
         external_id: item.external_id,
-        availability: resolvedAvailability,
+        in_cart: item.in_cart,
+        in_pantry: inPantry,
         action: 'updated',
       });
     } else {
@@ -3091,7 +2946,8 @@ async function handlePostShoppingItems(
       results.push({
         id: inserted.id as string,
         external_id: item.external_id,
-        availability: resolvedAvailability,
+        in_cart: item.in_cart,
+        in_pantry: inPantry,
         action: 'created',
       });
     }
@@ -3359,13 +3215,13 @@ async function handlePostShoppingItemsFromRecipes(
   const externalIds = linesWithExternalId.map((x) => x.external_id);
   const existingByExternalId = new Map<
     string,
-    { id: string; archived_at: string | null; forced_to_buy: boolean }
+    { id: string; archived_at: string | null; in_cart: boolean }
   >();
 
   if (externalIds.length > 0) {
     const { data: existingRows, error: existingError } = await admin
       .from('shopping_items')
-      .select('id, external_id, archived_at, forced_to_buy')
+      .select('id, external_id, archived_at, in_cart')
       .eq('household_id', householdId)
       .in('external_id', externalIds);
 
@@ -3378,7 +3234,7 @@ async function handlePostShoppingItemsFromRecipes(
         existingByExternalId.set(row.external_id, {
           id: row.id as string,
           archived_at: (row.archived_at as string | null) ?? null,
-          forced_to_buy: Boolean(row.forced_to_buy),
+          in_cart: Boolean(row.in_cart),
         });
       }
     }
@@ -3391,10 +3247,7 @@ async function handlePostShoppingItemsFromRecipes(
 
   for (const { line, external_id } of linesWithExternalId) {
     const existing = existingByExternalId.get(external_id);
-    const keepForced = Boolean(existing?.forced_to_buy);
-    const resolvedAvailability: ShoppingAvailability = keepForced
-      ? 'a_acheter'
-      : line.availability;
+    const keepInCart = Boolean(existing?.in_cart);
 
     const dbPayload = {
       household_id: householdId,
@@ -3406,11 +3259,9 @@ async function handlePostShoppingItemsFromRecipes(
       source: line.sources[0] ?? null,
       prep_notes: line.prep_notes,
       sources: line.sources,
-      availability: resolvedAvailability,
-      pantry_item_id: line.pantry_item_id,
       needed_quantity: line.needed_quantity,
       needed_unit: line.needed_unit,
-      forced_to_buy: keepForced,
+      in_cart: keepInCart,
       archived_at: null,
     };
 
@@ -3451,17 +3302,19 @@ async function handlePostShoppingItemsFromRecipes(
     await recordShoppingHistory(admin, householdId, historyNamesToRecord);
   }
 
-  const serializedItems = savedRows.map(serializeShoppingItem);
-  const aAcheterCount = serializedItems.filter((i) => i.availability === 'a_acheter').length;
-  const dejaEnCuisineCount = serializedItems.filter(
-    (i) => i.availability === 'deja_en_cuisine'
-  ).length;
+  const serializedItems = savedRows.map((row) =>
+    serializeShoppingItem(row, pantryItems)
+  );
+  const missingCount = serializedItems.filter((i) => !i.in_pantry).length;
+  const inPantryCount = serializedItems.filter((i) => i.in_pantry).length;
+  const inCartCount = serializedItems.filter((i) => i.in_cart).length;
 
   return jsonResponse({
     scope: scopeTag,
     counts: {
-      a_acheter: aAcheterCount,
-      deja_en_cuisine: dejaEnCuisineCount,
+      missing: missingCount,
+      in_pantry: inPantryCount,
+      in_cart: inCartCount,
       total: serializedItems.length,
     },
     created,
@@ -3507,13 +3360,16 @@ async function handlePatchShoppingItem(
     return errorResponse('Article introuvable pour ce foyer.', 404);
   }
 
-  const { data: updatedRow, error: updateError } = await admin
-    .from('shopping_items')
-    .update(patch)
-    .eq('id', itemId)
-    .eq('household_id', householdId)
-    .select(SHOPPING_ITEM_SELECT)
-    .single();
+  const [{ data: updatedRow, error: updateError }, pantryItems] = await Promise.all([
+    admin
+      .from('shopping_items')
+      .update(patch)
+      .eq('id', itemId)
+      .eq('household_id', householdId)
+      .select(SHOPPING_ITEM_SELECT)
+      .single(),
+    fetchHouseholdPantryItems(admin, householdId),
+  ]);
 
   if (updateError || !updatedRow) {
     return errorResponse("Erreur lors de la mise à jour de l'article.", 500);
@@ -3524,7 +3380,10 @@ async function handlePatchShoppingItem(
   }
 
   return jsonResponse({
-    item: serializeShoppingItem(updatedRow as unknown as ShoppingItemDbRow),
+    item: serializeShoppingItem(
+      updatedRow as unknown as ShoppingItemDbRow,
+      pantryItems
+    ),
   });
 }
 

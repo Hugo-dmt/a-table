@@ -45,7 +45,6 @@ export interface Ingredient {
   prep_note?: string | null;
   optional?: boolean;
   alternative_name?: string | null;
-  pantry_assumed?: boolean;
 }
 
 export interface Recipe {
@@ -79,23 +78,16 @@ export interface MealPlanEntry {
   createdAt: string;
 }
 
-export type PantryStatus = 'dispo' | 'bientot_fini' | 'fini';
-
 export interface PantryItem {
   id: string;
   householdId: string;
   name: string; // canonical name
   quantity: number | null;
   unit: string | null;
-  quantityLabel: string | null; // e.g. "une bouteille entamée"
-  status: PantryStatus;
-  isStaple: boolean;
-  lastConfirmedAt: string | null;
+  quantityLabel: string | null;
   createdAt: string;
   updatedAt: string;
 }
-
-export type ShoppingAvailability = 'a_acheter' | 'deja_en_cuisine';
 
 export interface ShoppingItem {
   id: string;
@@ -112,11 +104,9 @@ export interface ShoppingItem {
   canonicalName?: string | null;
   prepNotes?: string[];
   sources?: string[];
-  availability: ShoppingAvailability;
-  pantryItemId?: string | null;
   neededQuantity?: number | null;
   neededUnit?: string | null;
-  forcedToBuy?: boolean;
+  inCart: boolean;
 }
 
 export interface ShoppingHistoryItem {

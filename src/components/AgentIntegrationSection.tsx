@@ -91,8 +91,7 @@ Format JSON d'une recette :
       "unit": "g",
       "prep_note": "râpé",
       "optional": false,
-      "alternative_name": null,
-      "pantry_assumed": false
+      "alternative_name": null
     }
   ],
   "steps": [
@@ -111,7 +110,7 @@ Format JSON d'une recette :
   "notes": "Astuce ou variante"
 }
 \`\`\`
-*(Pour \`quantity\`, mets un nombre ou \`null\` pour "au goût" / "une pincée". Utilise des ingrédients atomiques normalisés — ex. \`"sel"\` et \`"poivre"\` séparés, \`prep_note\` pour \`"râpé"\`, \`"émincé"\`, \`"en dés"\`, \`optional\` pour un ingrédient facultatif, \`alternative_name\` pour une alternative, \`pantry_assumed: true\` pour un basique de placard. Le serveur normalise aussi automatiquement les ingrédients à l'enregistrement.)*
+*(Pour \`quantity\`, mets un nombre ou \`null\` pour "au goût" / "une pincée". Utilise des ingrédients atomiques normalisés — ex. \`"sel"\` et \`"poivre"\` séparés, \`prep_note\` pour \`"râpé"\`, \`"émincé"\`, \`"en dés"\`, \`optional\` pour un ingrédient facultatif, \`alternative_name\` pour une alternative. Le serveur normalise aussi automatiquement les ingrédients à l'enregistrement.)*
 
 ### 3. Mettre à jour note, statut, notes ou tags d'une recette existante
 \`PATCH ${apiBaseUrl}/recipes/{recipe_id}\`
@@ -122,23 +121,24 @@ Champs autorisés uniquement : \`rating\` (1–5 ou \`null\`), \`status\`, \`not
 - \`POST ${apiBaseUrl}/meal-plans\` : objet ou tableau. Champs : \`external_id\` (requis, format recommandé \`muse:YYYY-Www:YYYY-MM-DD:midi|soir\`), \`planned_date\`, \`meal_slot\` (\`midi\`|\`soir\`), \`recipe_id\`, \`servings_override\`, \`position\`. Upsert idempotent sur \`external_id\`.
 - \`PATCH ${apiBaseUrl}/meal-plans/{meal_plan_id}\` : met à jour \`planned_date\`, \`meal_slot\`, \`recipe_id\`, \`servings_override\`, \`position\`.
 
-### 5. Garde-manger (« En cuisine »)
-- \`GET ${apiBaseUrl}/pantry\` : liste les produits du garde-manger du foyer. Paramètres optionnels : \`status=dispo|bientot_fini|fini\`, \`q\`.
-- \`POST ${apiBaseUrl}/pantry\` : objet ou tableau. Upsert idempotent par nom canonique (normalisé côté serveur). Champs : \`name\` (requis), \`quantity\` (nombre ou \`null\`), \`unit\`, \`quantity_label\`, \`status\` (\`dispo\` | \`bientot_fini\` | \`fini\`, défaut \`dispo\`), \`is_staple\` (booléen, défaut \`true\`). Met à jour \`last_confirmed_at\`.
-- \`PATCH ${apiBaseUrl}/pantry/{pantry_item_id}\` : met à jour \`quantity\`, \`unit\`, \`quantity_label\`, \`status\`, \`is_staple\` et rafraîchit \`last_confirmed_at\`.
+### 5. Mes produits (garde-manger)
+La présence d'une ligne dans \`/pantry\` signifie que le produit est disponible chez l'utilisateur ; son absence signifie qu'il est manquant (aucun statut intermédiaire).
+- \`GET ${apiBaseUrl}/pantry\` : liste les produits présents chez le foyer. Paramètre optionnel : \`q\`.
+- \`POST ${apiBaseUrl}/pantry\` : objet ou tableau. Upsert idempotent par nom canonique (normalisé côté serveur). Champs : \`name\` (requis), \`quantity\` (optionnel), \`unit\` (optionnel), \`quantity_label\` (optionnel).
+- \`PATCH ${apiBaseUrl}/pantry/{pantry_item_id}\` : met à jour \`quantity\`, \`unit\`, \`quantity_label\`.
 
-### 6. Liste de courses & historique
-- \`GET ${apiBaseUrl}/shopping-items\` : paramètres optionnels \`checked=true|false\`, \`availability=a_acheter|deja_en_cuisine\`, \`include_archived=true|false\` (défaut \`false\`), \`q\`. Retourne les champs normalisés (\`canonical_name\`, \`prep_notes\`, \`sources\`, \`availability\`, \`needed_quantity\`, \`needed_unit\`, \`forced_to_buy\`, \`pantry_item_id\`, \`pantry\`).
-- \`POST ${apiBaseUrl}/shopping-items\` : objet ou tableau. Champs : \`external_id\` (requis, format recommandé \`muse:YYYY-Www:slug-produit\` ou \`muse:must-have:slug-produit\`), \`name\` (requis), \`canonical_name\`, \`quantity\`, \`category\`, \`source\`, \`prep_notes\`, \`sources\`, \`availability\`, \`needed_quantity\`, \`needed_unit\`, \`forced_to_buy\`, \`checked\`. Si \`availability\` est omis, comparaison automatique côté serveur avec \`/pantry\`. Upsert idempotent + réactivation automatique.
-- \`POST ${apiBaseUrl}/shopping-items/from-recipes\` : génère et fusionne automatiquement la liste de courses depuis des recettes ou un planning, en comparant avec le garde-manger (\`a_acheter\` vs \`deja_en_cuisine\`). Corps JSON : \`{ "recipe_ids": ["..."], "week": "2026-W51", "servings_overrides": { "<id>": 4 } }\` OU \`{ "meal_plan_ids": ["..."] }\` OU \`{ "week": "2026-W51" }\`. 100 % idempotent (zéro doublon en cas de relance).
-- \`PATCH ${apiBaseUrl}/shopping-items/{item_id}\` : met à jour \`name\`, \`canonical_name\`, \`quantity\`, \`category\`, \`source\`, \`prep_notes\`, \`sources\`, \`availability\`, \`needed_quantity\`, \`needed_unit\`, \`forced_to_buy\`, \`checked\`.
+### 6. En attente, Courses & historique
+- \`GET ${apiBaseUrl}/shopping-items\` : paramètres optionnels \`checked=true|false\`, \`in_cart=true|false\`, \`in_pantry=true|false\`, \`include_archived=true|false\` (défaut \`false\`), \`q\`. Retourne les champs normalisés (\`canonical_name\`, \`prep_notes\`, \`sources\`, \`needed_quantity\`, \`needed_unit\`, \`in_cart\`, et \`in_pantry\` calculé en direct depuis \`/pantry\`).
+- \`POST ${apiBaseUrl}/shopping-items\` : objet ou tableau. Champs : \`external_id\` (requis, format recommandé \`muse:YYYY-Www:slug-produit\` ou \`muse:must-have:slug-produit\`), \`name\` (requis), \`canonical_name\`, \`quantity\`, \`category\`, \`source\`, \`prep_notes\`, \`sources\`, \`needed_quantity\`, \`needed_unit\`, \`in_cart\` (booléen, défaut \`true\` pour un ajout direct dans Courses), \`checked\`. Upsert idempotent + réactivation automatique.
+- \`POST ${apiBaseUrl}/shopping-items/from-recipes\` : génère et fusionne automatiquement les ingrédients « En attente » (\`in_cart: false\`) depuis des recettes ou un planning, avec \`in_pantry\` calculé strictement depuis \`/pantry\` (jamais présumé). Corps JSON : \`{ "recipe_ids": ["..."], "week": "2026-W51", "servings_overrides": { "<id>": 4 } }\` OU \`{ "meal_plan_ids": ["..."] }\` OU \`{ "week": "2026-W51" }\`. 100 % idempotent (zéro doublon en cas de relance).
+- \`PATCH ${apiBaseUrl}/shopping-items/{item_id}\` : met à jour \`name\`, \`canonical_name\`, \`quantity\`, \`category\`, \`source\`, \`prep_notes\`, \`sources\`, \`needed_quantity\`, \`needed_unit\`, \`in_cart\`, \`checked\`.
 - \`POST ${apiBaseUrl}/shopping-items/archive-checked\` : archive les articles cochés sans suppression physique.
 - \`GET ${apiBaseUrl}/shopping-history\` : paramètres optionnels \`q\`, \`limit\` (défaut 20, max 100).
 
 ## Règles de comportement
 1. Avant d'ajouter une recette, vérifie si une recette similaire existe déjà via \`GET /recipes?q=...\`.
-2. Utilise toujours un \`external_id\` stable pour éviter les doublons (recettes, repas et courses), et privilégie \`POST /shopping-items/from-recipes\` pour générer les courses de la semaine.
-3. Consulte \`GET /pantry\` avant de proposer ou générer les courses afin de tenir compte de ce qui est déjà en cuisine.
+2. Utilise toujours un \`external_id\` stable pour éviter les doublons (recettes, repas et courses), et privilégie \`POST /shopping-items/from-recipes\` pour générer les ingrédients en attente de la semaine.
+3. Consulte \`GET /pantry\` avant de proposer ou générer les courses afin de tenir compte de ce qui est déjà dans « Mes produits ».
 4. Rédige les titres, ingrédients, étapes et notes en français clair.
 5. Confirme-moi toujours les éléments créés ou mis à jour après chaque action.`;
 }

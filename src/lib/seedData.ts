@@ -137,9 +137,9 @@ export function createInitialDemoSnapshot(): AppDataSnapshot {
         { id: 'ing-pou-3', name: 'ail', quantity: 6, unit: 'gousses' },
         { id: 'ing-pou-4', name: 'thym frais', quantity: 4, unit: 'brins' },
         { id: 'ing-pou-5', name: 'pommes de terre grenaille', quantity: 700, unit: 'g' },
-        { id: 'ing-pou-6', name: "huile d'olive", quantity: 3, unit: 'c. à s.', pantry_assumed: true },
-        { id: 'ing-pou-7', name: 'sel', quantity: null, unit: 'au goût', pantry_assumed: true },
-        { id: 'ing-pou-8', name: 'poivre', quantity: null, unit: 'au goût', pantry_assumed: true },
+        { id: 'ing-pou-6', name: "huile d'olive", quantity: 3, unit: 'c. à s.' },
+        { id: 'ing-pou-7', name: 'sel', quantity: null, unit: 'au goût' },
+        { id: 'ing-pou-8', name: 'poivre', quantity: null, unit: 'au goût' },
       ]),
       steps: [
         'Préchauffer le four à 200 °C. Glisser un citron coupé en deux, 2 gousses d’ail et le thym à l’intérieur du poulet.',
@@ -170,7 +170,7 @@ export function createInitialDemoSnapshot(): AppDataSnapshot {
         { id: 'ing-sha-3', name: 'poivron rouge', quantity: 1, unit: 'pièces' },
         { id: 'ing-sha-4', name: 'oignons', quantity: 1, unit: 'pièces', prep_note: 'émincé' },
         { id: 'ing-sha-5', name: 'feta', quantity: 80, unit: 'g', prep_note: 'émietté' },
-        { id: 'ing-sha-6', name: 'cumin', quantity: 1, unit: 'c. à c.', prep_note: 'moulu', pantry_assumed: true },
+        { id: 'ing-sha-6', name: 'cumin', quantity: 1, unit: 'c. à c.', prep_note: 'moulu' },
         { id: 'ing-sha-7', name: 'pain au levain', quantity: 4, unit: 'tranches' },
       ]),
       steps: [
@@ -230,8 +230,8 @@ export function createInitialDemoSnapshot(): AppDataSnapshot {
       ingredients: normalizeIngredientsList([
         { id: 'ing-sau-1', name: 'filets de saumon', quantity: 2, unit: 'pièces' },
         { id: 'ing-sau-2', name: 'riz jasmin', quantity: 160, unit: 'g' },
-        { id: 'ing-sau-3', name: 'sauce soja', quantity: 3, unit: 'c. à s.', pantry_assumed: true },
-        { id: 'ing-sau-4', name: 'miel', quantity: 1.5, unit: 'c. à s.', pantry_assumed: true },
+        { id: 'ing-sau-3', name: 'sauce soja', quantity: 3, unit: 'c. à s.' },
+        { id: 'ing-sau-4', name: 'miel', quantity: 1.5, unit: 'c. à s.' },
         { id: 'ing-sau-5', name: 'gingembre frais', quantity: 15, unit: 'g', prep_note: 'râpé' },
         { id: 'ing-sau-6', name: 'brocoli', quantity: 250, unit: 'g', prep_note: 'en fleurettes' },
       ]),
@@ -261,7 +261,7 @@ export function createInitialDemoSnapshot(): AppDataSnapshot {
       ingredients: normalizeIngredientsList([
         { id: 'ing-tar-1', name: 'pâte feuilletée pur beurre', quantity: 1, unit: 'rouleaux' },
         { id: 'ing-tar-2', name: 'tomates anciennes', quantity: 600, unit: 'g', prep_note: 'en tranches' },
-        { id: 'ing-tar-3', name: "moutarde à l'ancienne", quantity: 3, unit: 'c. à s.', pantry_assumed: true },
+        { id: 'ing-tar-3', name: "moutarde à l'ancienne", quantity: 3, unit: 'c. à s.' },
         { id: 'ing-tar-4', name: 'chèvre frais', quantity: 100, unit: 'g' },
         {
           id: 'ing-tar-5',
@@ -271,7 +271,7 @@ export function createInitialDemoSnapshot(): AppDataSnapshot {
           optional: true,
           alternative_name: 'herbes de Provence',
         },
-        { id: 'ing-tar-6', name: "huile d'olive", quantity: 2, unit: 'c. à s.', pantry_assumed: true },
+        { id: 'ing-tar-6', name: "huile d'olive", quantity: 2, unit: 'c. à s.' },
       ]),
       steps: [
         'Préchauffer le four à 200 °C. Dérouler la pâte feuilletée sur une plaque et piquer le fond à la fourchette.',
@@ -302,7 +302,7 @@ export function createInitialDemoSnapshot(): AppDataSnapshot {
         { id: 'ing-cur-3', name: 'tomates', quantity: 250, unit: 'g', prep_note: 'concassé' },
         { id: 'ing-cur-4', name: "pousses d'épinards", quantity: 150, unit: 'g' },
         { id: 'ing-cur-5', name: 'oignons', quantity: 1, unit: 'pièces', prep_note: 'ciselé' },
-        { id: 'ing-cur-6', name: 'curry', quantity: 2, unit: 'c. à c.', pantry_assumed: true },
+        { id: 'ing-cur-6', name: 'curry', quantity: 2, unit: 'c. à c.' },
         { id: 'ing-cur-7', name: 'riz basmati', quantity: 280, unit: 'g' },
       ]),
       steps: [
@@ -484,11 +484,9 @@ export function createInitialDemoSnapshot(): AppDataSnapshot {
       canonicalName,
       prepNotes: [],
       sources: [],
-      availability: 'a_acheter',
-      pantryItemId: null,
       neededQuantity: params.neededQuantity ?? null,
       neededUnit: params.neededUnit ?? null,
-      forcedToBuy: false,
+      inCart: true,
       category: inferShoppingCategory(canonicalName),
     };
   };

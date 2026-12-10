@@ -40,12 +40,7 @@ function cleanDisplayQuantity(item: ShoppingItem): string {
     .map((part) => part.trim())
     .filter((part) => {
       const lower = part.toLowerCase();
-      return (
-        part.length > 0 &&
-        !lower.startsWith('ou ') &&
-        !lower.includes('bientôt fini') &&
-        !lower.includes('présumé en cuisine')
-      );
+      return part.length > 0 && !lower.startsWith('ou ');
     })
     .join(' · ');
 }
@@ -116,7 +111,7 @@ export const ShoppingPanel: React.FC = () => {
         return {
           item,
           inPantry,
-          inCart: Boolean(item.forcedToBuy),
+          inCart: item.inCart,
         };
       })
       .sort((a, b) => {
@@ -137,13 +132,10 @@ export const ShoppingPanel: React.FC = () => {
   );
 
   // Tab 2: "Courses" — items in cart waiting to be bought
-  const cartItems = useMemo(() => {
-    return activeItems.filter((item) => {
-      if (item.forcedToBuy) return true;
-      // Preserve legacy manual/imported items that have no recipe source
-      return !hasRecipeSource(item) && item.availability === 'a_acheter';
-    });
-  }, [activeItems]);
+  const cartItems = useMemo(
+    () => activeItems.filter((item) => item.inCart),
+    [activeItems]
+  );
 
   // Group "Courses" by category, alphabetical within each category
   const groupedCart = useMemo(() => {
@@ -274,27 +266,13 @@ export const ShoppingPanel: React.FC = () => {
     e.preventDefault();
     const trimmed = pantryName.trim();
     if (!trimmed) return;
-    await upsertPantryItem({
-      name: trimmed,
-      quantity: null,
-      unit: null,
-      quantityLabel: null,
-      status: 'dispo',
-      isStaple: false,
-    });
+    await upsertPantryItem({ name: trimmed });
     setPantryName('');
     pantryNameInputRef.current?.focus();
   };
 
   const handlePickPantrySuggestion = async (suggestionName: string) => {
-    await upsertPantryItem({
-      name: suggestionName,
-      quantity: null,
-      unit: null,
-      quantityLabel: null,
-      status: 'dispo',
-      isStaple: false,
-    });
+    await upsertPantryItem({ name: suggestionName });
     setPantryName('');
     setPantryFocused(false);
   };

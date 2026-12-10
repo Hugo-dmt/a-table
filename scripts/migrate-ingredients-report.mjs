@@ -142,9 +142,6 @@ async function main() {
           if ((before.unit ?? '') !== after.unit) {
             diffs.push(`unit: "${before.unit ?? ''}" -> "${after.unit}"`);
           }
-          if (before.pantry_assumed !== after.pantry_assumed) {
-            diffs.push(`pantry_assumed: ${String(before.pantry_assumed)} -> ${String(after.pantry_assumed)}`);
-          }
           if (diffs.length > 0) {
             normalizedEvents += 1;
             changes.push(`  [NORM]  ${diffs.join(' | ')}`);
@@ -165,7 +162,7 @@ async function main() {
   console.log(`   - Recettes à mettre à jour : ${recipeUpdates.length}`);
   console.log(`   - Ingrédients avant -> après : ${totalIngredientsBefore} -> ${totalIngredientsAfter}`);
   console.log(`   - Ingrédients composés découpés : +${splitEvents}`);
-  console.log(`   - Ingrédients normalisés (nom / prep_note / unité / staple) : ${normalizedEvents}`);
+  console.log(`   - Ingrédients normalisés (nom / prep_note / unité) : ${normalizedEvents}`);
 
   if (recipeUpdates.length > 0) {
     console.log('\n   Détail des recettes modifiées :');
@@ -183,7 +180,7 @@ async function main() {
   const { data: shoppingRows, error: shoppingError } = await admin
     .from('shopping_items')
     .select(
-      'id, household_id, name, quantity, category, source, checked, canonical_name, prep_notes, sources, availability, needed_quantity, needed_unit, forced_to_buy, created_at'
+      'id, household_id, name, quantity, category, source, checked, canonical_name, prep_notes, sources, needed_quantity, needed_unit, in_cart, created_at'
     )
     .is('archived_at', null)
     .order('created_at', { ascending: true });
@@ -199,7 +196,6 @@ async function main() {
   for (const row of shoppingRows ?? []) {
     const canonRes = canonicalizeSingleName(row.canonical_name || row.name);
     const canonicalName = row.canonical_name || canonRes.canonicalName;
-    const availability = row.availability || 'a_acheter';
 
     const prepNotes = dedupeStrings([
       ...(Array.isArray(row.prep_notes) ? row.prep_notes : []),
@@ -219,7 +215,6 @@ async function main() {
 
     const needsBackfill =
       !row.canonical_name ||
-      !row.availability ||
       JSON.stringify(prepNotes) !== JSON.stringify(row.prep_notes ?? []) ||
       JSON.stringify(sources) !== JSON.stringify(row.sources ?? []);
 
@@ -228,7 +223,6 @@ async function main() {
         id: row.id,
         name: row.name,
         canonical_name: canonicalName,
-        availability,
         prep_notes: prepNotes,
         sources,
       });
@@ -237,7 +231,6 @@ async function main() {
     enrichedItems.push({
       ...row,
       canonical_name: canonicalName,
-      availability,
       prep_notes: prepNotes,
       sources,
       unit_group: unitGroup,
@@ -245,13 +238,12 @@ async function main() {
     });
   }
 
-  // Group active items by (household_id, compareKey(canonical_name), availability, unit_group)
+  // Group active items by (household_id, compareKey(canonical_name), unit_group)
   const groups = new Map();
   for (const item of enrichedItems) {
     const key = [
       item.household_id,
       compareKey(item.canonical_name),
-      item.availability,
       item.unit_group,
     ].join('::');
     if (!groups.has(key)) {
@@ -281,6 +273,7 @@ async function main() {
     const mergedQty = hasNumeric && sumQty !== null ? Math.round(sumQty * 100) / 100 : null;
     const mergedUnit = hasNumeric ? survivor.unit_group || survivor.needed_unit || null : survivor.needed_unit ?? null;
     const mergedChecked = group.some((r) => Boolean(r.checked));
+    const mergedInCart = group.some((r) => Boolean(r.in_cart));
     const mergedSources = dedupeStrings(group.flatMap((r) => r.sources));
     const mergedPreps = dedupeStrings(group.flatMap((r) => r.prep_notes));
     const mergedQuantityDisplay = hasNumeric
@@ -293,12 +286,11 @@ async function main() {
     mergePlans.push({
       survivorId: survivor.id,
       canonicalName: survivor.canonical_name,
-      availability: survivor.availability,
       absorbedIds: absorbed.map((r) => r.id),
       absorbedNames: absorbed.map((r) => r.name),
       patch: {
         canonical_name: survivor.canonical_name,
-        availability: survivor.availability,
+        in_cart: mergedInCart,
         needed_quantity: mergedQty,
         needed_unit: mergedUnit,
         quantity: mergedQuantityDisplay,
@@ -311,7 +303,7 @@ async function main() {
 
   console.log('\n--------------------------------------------------------------------');
   console.log(`2) ARTICLES DE COURSES ACTIFS ANALYSÉS : ${(shoppingRows ?? []).length}`);
-  console.log(`   - Articles à enrichir (canonical_name / availability / sources) : ${backfillUpdates.length}`);
+  console.log(`   - Articles à enrichir (canonical_name / sources) : ${backfillUpdates.length}`);
   console.log(`   - Groupes de doublons à fusionner : ${mergePlans.length}`);
   console.log(`   - Lignes doublons à archiver (archived_at = now()) : ${totalArchivedDuplicates}`);
   console.log('   - Lignes pantry_items créées : 0 (jamais inventées automatiquement)');
@@ -320,7 +312,7 @@ async function main() {
     console.log('\n   Détail des fusions de doublons :');
     for (const plan of mergePlans) {
       console.log(
-        `   • "${plan.canonicalName}" [${plan.availability}] -> garde ${plan.survivorId}, archive ${plan.absorbedIds.length} doublon(s) (${plan.absorbedNames.join(', ')})`
+        `   • "${plan.canonicalName}" -> garde ${plan.survivorId}, archive ${plan.absorbedIds.length} doublon(s) (${plan.absorbedNames.join(', ')})`
       );
       if (plan.patch.needed_quantity !== null) {
         console.log(
@@ -361,7 +353,6 @@ async function main() {
       .from('shopping_items')
       .update({
         canonical_name: bf.canonical_name,
-        availability: bf.availability,
         prep_notes: bf.prep_notes,
         sources: bf.sources,
       })

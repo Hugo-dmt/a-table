@@ -6,7 +6,6 @@ import type {
   MealPlanEntry,
   MealSlot,
   PantryItem,
-  PantryStatus,
   Recipe,
   ShoppingHistoryItem,
   ShoppingItem,
@@ -19,8 +18,6 @@ export interface PantryItemInput {
   quantity?: number | null;
   unit?: string | null;
   quantityLabel?: string | null;
-  status?: PantryStatus;
-  isStaple?: boolean;
 }
 
 export interface RecipeShoppingSource {
@@ -29,7 +26,7 @@ export interface RecipeShoppingSource {
 }
 
 export interface ShoppingGenerationResult {
-  toBuyCount: number;
+  missingCount: number;
   inPantryCount: number;
   totalProcessed: number;
 }
@@ -106,7 +103,7 @@ export interface AppContextValue {
   ) => Promise<void>;
   removeMealPlan: (entryId: string) => Promise<void>;
 
-  // Pantry ("Ma couisine", scoped to activeHousehold)
+  // Pantry ("Mes produits", scoped to activeHousehold)
   pantryItems: PantryItem[];
   upsertPantryItem: (input: PantryItemInput) => Promise<PantryItem | null>;
   updatePantryItem: (
@@ -114,8 +111,6 @@ export interface AppContextValue {
     patch: Partial<Omit<PantryItem, 'id' | 'householdId' | 'createdAt'>>
   ) => Promise<void>;
   deletePantryItem: (itemId: string) => Promise<void>;
-  confirmPantryItem: (itemId: string) => Promise<void>;
-  confirmSuggestedStaples: (names: string[]) => Promise<number>;
 
   // Shopping List & Autocomplete History (scoped to activeHousehold)
   shoppingItems: ShoppingItem[];
@@ -134,10 +129,4 @@ export interface AppContextValue {
   togglePendingIngredientInCart: (itemId: string) => Promise<void>;
   deleteShoppingItem: (itemId: string) => Promise<void>;
   clearCheckedShoppingItems: () => Promise<void>;
-
-  // Shopping <-> Pantry actions on "Déjà en cuisine" items
-  moveShoppingItemToBuy: (itemId: string) => Promise<void>;
-  markShoppingItemOutOfStock: (itemId: string) => Promise<void>;
-  markShoppingItemRunningLow: (itemId: string) => Promise<void>;
-  confirmShoppingItemInPantry: (itemId: string) => Promise<void>;
 }

@@ -213,15 +213,15 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
       if (sources.length === 0) return;
 
       const result = await addRecipesToShopping(sources);
-      if (result.toBuyCount > 0 && result.inPantryCount > 0) {
+      if (result.missingCount > 0 && result.inPantryCount > 0) {
         showToast(
-          `${result.toBuyCount} à acheter · ${result.inPantryCount} déjà en cuisine`
+          `${result.missingCount} manquant(s) · ${result.inPantryCount} en cuisine`
         );
-      } else if (result.toBuyCount > 0) {
+      } else if (result.missingCount > 0) {
         showToast(
-          result.toBuyCount === 1
-            ? '1 ingrédient ajouté aux courses'
-            : `${result.toBuyCount} ingrédients ajoutés aux courses`
+          result.missingCount === 1
+            ? '1 ingrédient ajouté en attente'
+            : `${result.missingCount} ingrédients ajoutés en attente`
         );
       } else if (result.inPantryCount > 0) {
         showToast(
@@ -230,7 +230,7 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
             : `${result.inPantryCount} ingrédients déjà en cuisine`
         );
       } else {
-        showToast('Tous les ingrédients sont déjà dans la liste');
+        showToast('Tous les ingrédients sont déjà en attente');
       }
     } finally {
       setAddingWeekShopping(false);

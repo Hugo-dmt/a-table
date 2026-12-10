@@ -6,9 +6,6 @@
  * between the React frontend, Vitest/Node tests, and Supabase Edge Functions.
  */
 
-export type PantryStatus = 'dispo' | 'bientot_fini' | 'fini';
-export type ShoppingAvailability = 'a_acheter' | 'deja_en_cuisine';
-
 export interface RawIngredientLike {
   id?: string;
   name: string;
@@ -17,7 +14,6 @@ export interface RawIngredientLike {
   prep_note?: string | null;
   optional?: boolean;
   alternative_name?: string | null;
-  pantry_assumed?: boolean;
 }
 
 export interface NormalizedIngredient {
@@ -28,7 +24,6 @@ export interface NormalizedIngredient {
   prep_note: string | null;
   optional: boolean;
   alternative_name: string | null;
-  pantry_assumed: boolean;
 }
 
 export interface PantryItemLike {
@@ -38,11 +33,6 @@ export interface PantryItemLike {
   unit?: string | null;
   quantity_label?: string | null;
   quantityLabel?: string | null;
-  status: PantryStatus;
-  is_staple?: boolean;
-  isStaple?: boolean;
-  last_confirmed_at?: string | null;
-  lastConfirmedAt?: string | null;
 }
 
 export interface ShoppingAggregationInput {
@@ -62,60 +52,11 @@ export interface AggregatedShoppingLine {
   sources: string[];
   alternatives: string[];
   fuzzy_notes: string[];
-  availability: ShoppingAvailability;
-  pantry_item_id: string | null;
-  pantry_assumed: boolean;
-  pantry_notice: string | null; // e.g. "bientôt fini en cuisine" or "présumé en cuisine, à confirmer"
-  forced_to_buy: boolean;
+  in_pantry: boolean; // strictly derived from pantry_items presence
+  in_cart: boolean; // false when generated from recipes; true when added to Courses
   category: string;
   unit_group: string; // normalized unit group key for dedupe
 }
-
-export const SUGGESTED_PANTRY_STAPLES: string[] = [
-  'sel',
-  'poivre',
-  "huile d'olive",
-  'farine',
-  'sucre',
-  'herbes de Provence',
-  'ail',
-  'oignons',
-  'beurre',
-  'lait',
-  'parmesan',
-  'feta',
-  'skyr nature',
-];
-
-const PANTRY_ASSUMED_KEYS = new Set<string>([
-  'sel',
-  'poivre',
-  "huile d'olive",
-  'huile de tournesol',
-  'huile de colza',
-  'huile de sesame',
-  'vinaigre',
-  'vinaigre balsamique',
-  'vinaigre de cidre',
-  'farine',
-  'sucre',
-  'herbes de provence',
-  'origan',
-  'thym',
-  'laurier',
-  'paprika',
-  'cumin',
-  'curry',
-  'curcuma',
-  'cannelle',
-  'muscade',
-  'piment',
-  'sauce soja',
-  'moutarde',
-  "moutarde a l'ancienne",
-  'moutarde de dijon',
-  'miel',
-]);
 
 /**
  * Strip diacritics and lowercase for accent- and case-insensitive comparisons.
@@ -463,13 +404,6 @@ export function normalizeUnit(rawUnit: string | null | undefined): {
 }
 
 /**
- * Infer whether a canonical ingredient name is typically a kitchen staple.
- */
-export function isAssumedPantryStaple(canonicalName: string): boolean {
-  return PANTRY_ASSUMED_KEYS.has(compareKey(canonicalName));
-}
-
-/**
  * Normalize a single raw ingredient into 1 or more atomic NormalizedIngredients.
  * - Splits compound names like "sel et poivre" into ["sel", "poivre"]
  * - Extracts alternatives like "herbes de Provence ou basilic" into name + alternative_name
@@ -544,11 +478,6 @@ export function normalizeIngredient(
       ? raw.quantity
       : null;
 
-  const pantryAssumed =
-    raw.pantry_assumed !== undefined
-      ? Boolean(raw.pantry_assumed)
-      : isAssumedPantryStaple(canonicalName);
-
   return [
     {
       id: raw.id && raw.id.trim() ? raw.id.trim() : `ing-${compareKey(canonicalName).replace(/[^a-z0-9]+/g, '-')}`,
@@ -558,7 +487,6 @@ export function normalizeIngredient(
       prep_note: prepNote,
       optional,
       alternative_name: alternativeName,
-      pantry_assumed: pantryAssumed,
     },
   ];
 }
@@ -674,68 +602,26 @@ export function formatFrenchQuantity(qty: number | null, unit: string | null): s
 }
 
 /**
- * Evaluate a canonical ingredient against the household's pantry items.
+ * Check whether a canonical ingredient is present in the household's pantry ("Mes produits").
+ * Presence of a row = in pantry. Absence = missing. No intermediate status.
  */
-export function evaluatePantryAvailability(
+export function isInPantry(
   canonicalName: string,
-  pantryAssumed: boolean,
   pantryItems: PantryItemLike[]
-): {
-  availability: ShoppingAvailability;
-  pantryItemId: string | null;
-  pantryNotice: string | null;
-} {
+): boolean {
   const key = compareKey(canonicalName);
-  const match = pantryItems.find((p) => compareKey(p.name) === key);
-
-  if (match) {
-    if (match.status === 'dispo') {
-      return {
-        availability: 'deja_en_cuisine',
-        pantryItemId: match.id,
-        pantryNotice: null,
-      };
-    }
-    if (match.status === 'bientot_fini') {
-      return {
-        availability: 'a_acheter',
-        pantryItemId: match.id,
-        pantryNotice: 'bientôt fini en cuisine',
-      };
-    }
-    // status === 'fini'
-    return {
-      availability: 'a_acheter',
-      pantryItemId: match.id,
-      pantryNotice: null,
-    };
-  }
-
-  if (pantryAssumed) {
-    return {
-      availability: 'deja_en_cuisine',
-      pantryItemId: null,
-      pantryNotice: 'présumé en cuisine, à confirmer',
-    };
-  }
-
-  return {
-    availability: 'a_acheter',
-    pantryItemId: null,
-    pantryNotice: null,
-  };
+  return pantryItems.some((p) => compareKey(p.name) === key);
 }
 
 /**
  * Format a shopping item display quantity string combining numeric quantity,
- * fuzzy notes, alternatives, and pantry notices.
+ * fuzzy notes, and alternatives.
  */
 export function buildShoppingQuantityDisplay(params: {
   neededQuantity: number | null;
   neededUnit: string | null;
   fuzzyNotes?: string[];
   alternatives?: string[];
-  pantryNotice?: string | null;
 }): string {
   const parts: string[] = [];
   const baseQty = formatFrenchQuantity(params.neededQuantity, params.neededUnit);
@@ -747,14 +633,11 @@ export function buildShoppingQuantityDisplay(params: {
   if (params.alternatives && params.alternatives.length > 0) {
     parts.push(`ou ${params.alternatives.join(' / ')}`);
   }
-  if (params.pantryNotice) {
-    parts.push(params.pantryNotice);
-  }
   return parts.join(' · ');
 }
 
 /**
- * Generate merged, normalized, pantry-aware shopping lines from one or more recipe sources.
+ * Generate merged, normalized, pantry-aware pending lines from one or more recipe sources.
  *
  * Rules:
  * - Splits compounds ("sel et poivre" -> 2 lines)
@@ -762,7 +645,8 @@ export function buildShoppingQuantityDisplay(params: {
  * - Merges identical canonical_name + compatible unit (g/kg -> g, ml/cl/dl/L -> ml)
  * - Keeps fuzzy / null quantities ("au goût", "selon l'envie") as notes, never summed numerically
  * - Keeps alternatives as notes on the principal item
- * - Splits into 'a_acheter' vs 'deja_en_cuisine' based on household pantry_items & pantry_assumed
+ * - Derives `in_pantry` strictly from presence in `pantryItems` (never assumed)
+ * - Generated recipe lines start with `in_cart: false` ("En attente")
  */
 export function aggregateRecipeIngredients(
   inputs: ShoppingAggregationInput[],
@@ -778,7 +662,6 @@ export function aggregateRecipeIngredients(
     sources: Map<string, string>;
     alternatives: Map<string, string>;
     fuzzyNotes: Map<string, string>;
-    pantryAssumed: boolean;
   }
 
   const buckets = new Map<string, Bucket>();
@@ -794,15 +677,10 @@ export function aggregateRecipeIngredients(
       const isFuzzyQty =
         item.quantity === null || unitInfo.isFuzzy || !Number.isFinite(item.quantity);
 
-      // Determine bucket key:
-      // If an item has a fuzzy/null quantity, attach it to an existing bucket for the same
-      // canonical_name if one already exists; otherwise use `${cKey}::fuzzy`.
-      // Conversely, if a numeric item arrives and only a fuzzy bucket exists for cKey, upgrade it.
       let bucketKey = `${cKey}::${isFuzzyQty ? 'fuzzy' : unitInfo.baseUnit}`;
       let bucket = buckets.get(bucketKey);
 
       if (!bucket && isFuzzyQty) {
-        // Attach fuzzy note to first existing numeric bucket for same canonical ingredient
         for (const [k, existing] of buckets.entries()) {
           if (existing.compare_key === cKey) {
             bucketKey = k;
@@ -811,7 +689,6 @@ export function aggregateRecipeIngredients(
           }
         }
       } else if (!bucket && !isFuzzyQty) {
-        // Upgrade existing fuzzy-only bucket for same canonical ingredient
         const fuzzyKey = `${cKey}::fuzzy`;
         const fuzzyBucket = buckets.get(fuzzyKey);
         if (fuzzyBucket) {
@@ -832,12 +709,10 @@ export function aggregateRecipeIngredients(
           sources: new Map(),
           alternatives: new Map(),
           fuzzyNotes: new Map(),
-          pantryAssumed: item.pantry_assumed,
         };
         buckets.set(bucketKey, bucket);
       }
 
-      // Accumulate numeric quantity in base unit
       if (!isFuzzyQty && item.quantity !== null) {
         const scaled = item.quantity * scale * unitInfo.factor;
         bucket.numericSum = (bucket.numericSum ?? 0) + scaled;
@@ -869,21 +744,13 @@ export function aggregateRecipeIngredients(
           bucket.alternatives.set(aKey, item.alternative_name);
         }
       }
-
-      if (item.pantry_assumed) {
-        bucket.pantryAssumed = true;
-      }
     }
   }
 
   const lines: AggregatedShoppingLine[] = [];
 
   for (const bucket of buckets.values()) {
-    const pantryEval = evaluatePantryAvailability(
-      bucket.canonical_name,
-      bucket.pantryAssumed,
-      pantryItems
-    );
+    const inPantry = isInPantry(bucket.canonical_name, pantryItems);
 
     const neededQty =
       bucket.numericSum !== null ? Math.round(bucket.numericSum * 100) / 100 : null;
@@ -898,7 +765,6 @@ export function aggregateRecipeIngredients(
       neededUnit,
       fuzzyNotes,
       alternatives,
-      pantryNotice: pantryEval.pantryNotice,
     });
 
     const displayName =
@@ -915,17 +781,13 @@ export function aggregateRecipeIngredients(
       sources,
       alternatives,
       fuzzy_notes: fuzzyNotes,
-      availability: pantryEval.availability,
-      pantry_item_id: pantryEval.pantryItemId,
-      pantry_assumed: bucket.pantryAssumed,
-      pantry_notice: pantryEval.pantryNotice,
-      forced_to_buy: false,
+      in_pantry: inPantry,
+      in_cart: false,
       category: inferShoppingCategory(bucket.canonical_name),
       unit_group: neededUnit ?? 'fuzzy',
     });
   }
 
-  // Sort by category then canonical_name
   lines.sort((a, b) => {
     const catCmp = a.category.localeCompare(b.category, 'fr');
     if (catCmp !== 0) return catCmp;
@@ -937,7 +799,7 @@ export function aggregateRecipeIngredients(
 
 /**
  * Combine an existing active shopping item with a newly aggregated line
- * when they share the same canonical_name + availability and compatible units.
+ * when they share the same canonical_name and compatible units.
  */
 export function mergeIntoExistingShoppingLine(
   existing: {
@@ -1000,7 +862,6 @@ export function mergeIntoExistingShoppingLine(
     neededUnit,
     fuzzyNotes: incoming.fuzzy_notes,
     alternatives: incoming.alternatives,
-    pantryNotice: incoming.pantry_notice,
   });
 
   return {
