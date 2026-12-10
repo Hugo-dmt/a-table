@@ -7,9 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   History,
-  Pencil,
   Plus,
-  Search,
   ShoppingBasket,
   Sparkles,
   Trash2,
@@ -17,12 +15,11 @@ import {
 } from 'lucide-react';
 import { useApp } from '../lib/store';
 import {
-  SUGGESTED_PANTRY_STAPLES,
   compareKey,
   formatFrenchQuantity,
   inferShoppingCategory,
 } from '../lib/ingredients';
-import type { PantryItem, PantryStatus, ShoppingItem } from '../types';
+import type { PantryItem, ShoppingItem } from '../types';
 
 const CATEGORY_ORDER = [
   'Fruits & légumes',
@@ -33,36 +30,6 @@ const CATEGORY_ORDER = [
   'Épicerie salée',
   'Épices & condiments',
   'Autres',
-];
-
-const PANTRY_STATUS_ORDER: Record<PantryStatus, number> = {
-  dispo: 0,
-  bientot_fini: 1,
-  fini: 2,
-};
-
-const PANTRY_STATUS_LABELS: Record<PantryStatus, string> = {
-  dispo: 'Dispo',
-  bientot_fini: 'Bientôt fini',
-  fini: 'Fini',
-};
-
-const NEXT_PANTRY_STATUS: Record<PantryStatus, PantryStatus> = {
-  dispo: 'bientot_fini',
-  bientot_fini: 'fini',
-  fini: 'dispo',
-};
-
-const COMMON_PANTRY_UNITS = [
-  'g',
-  'kg',
-  'ml',
-  'cl',
-  'L',
-  'pièces',
-  'boîtes',
-  'sachets',
-  'pots',
 ];
 
 function formatShortFrenchDate(iso: string | null | undefined): string | null {
@@ -114,25 +81,23 @@ function getItemSources(item: ShoppingItem): string[] {
   return [];
 }
 
-interface PantryFormState {
-  editingId: string | null;
-  name: string;
-  quantityStr: string;
-  unit: string;
-  quantityLabel: string;
-  status: PantryStatus;
-  isStaple: boolean;
+function parseQuickPantryQuantity(raw: string): {
+  quantity: number | null;
+  unit: string | null;
+  quantityLabel: string | null;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { quantity: null, unit: null, quantityLabel: null };
+  const match = trimmed.match(/^(\d+(?:[.,]\d+)?)\s*(.*)$/);
+  if (match) {
+    const num = Number.parseFloat(match[1].replace(',', '.'));
+    const unit = match[2].trim();
+    if (Number.isFinite(num)) {
+      return { quantity: num, unit: unit || null, quantityLabel: null };
+    }
+  }
+  return { quantity: null, unit: null, quantityLabel: trimmed };
 }
-
-const EMPTY_PANTRY_FORM: PantryFormState = {
-  editingId: null,
-  name: '',
-  quantityStr: '',
-  unit: 'g',
-  quantityLabel: '',
-  status: 'dispo',
-  isStaple: false,
-};
 
 export const ShoppingPanel: React.FC = () => {
   const {
@@ -145,13 +110,9 @@ export const ShoppingPanel: React.FC = () => {
     clearCheckedShoppingItems,
     moveShoppingItemToBuy,
     markShoppingItemOutOfStock,
-    markShoppingItemRunningLow,
     confirmShoppingItemInPantry,
     upsertPantryItem,
-    updatePantryItem,
     deletePantryItem,
-    confirmPantryItem,
-    confirmSuggestedStaples,
   } = useApp();
 
   const [subView, setSubView] = useState<'achats' | 'couisine'>('achats');
@@ -163,14 +124,10 @@ export const ShoppingPanel: React.FC = () => {
   const [pantrySublistOpen, setPantrySublistOpen] = useState(true);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
-  // Ma couisine state
-  const [pantrySearch, setPantrySearch] = useState('');
-  const [showPantryForm, setShowPantryForm] = useState(false);
-  const [pantryForm, setPantryForm] =
-    useState<PantryFormState>(EMPTY_PANTRY_FORM);
-  const [savingPantry, setSavingPantry] = useState(false);
-  const [selectedStaples, setSelectedStaples] = useState<string[]>([]);
-  const [confirmingStaples, setConfirmingStaples] = useState(false);
+  // Ma couisine quick-add state
+  const [pantryName, setPantryName] = useState('');
+  const [pantryQty, setPantryQty] = useState('');
+  const pantryNameInputRef = useRef<HTMLInputElement>(null);
 
   // Pantry lookup map
   const pantryById = useMemo(() => {
@@ -181,10 +138,6 @@ export const ShoppingPanel: React.FC = () => {
     return map;
   }, [pantryItems]);
 
-  const pantryDispoCount = useMemo(
-    () => pantryItems.filter((p) => p.status === 'dispo').length,
-    [pantryItems]
-  );
 
   // Shopping item partitions (ignore archived)
   const activeShoppingItems = useMemo(
@@ -282,33 +235,12 @@ export const ShoppingPanel: React.FC = () => {
       .slice(0, 6);
   }, [shoppingHistory, name, toBuyNameSet]);
 
-  // Filtered & sorted pantry items for "Ma couisine"
-  const filteredPantryItems = useMemo(() => {
-    const q = compareKey(pantrySearch);
-    return pantryItems
-      .filter((item) => {
-        if (!q) return true;
-        if (compareKey(item.name).includes(q)) return true;
-        if (item.quantityLabel && compareKey(item.quantityLabel).includes(q)) {
-          return true;
-        }
-        return false;
-      })
-      .sort((a, b) => {
-        const orderDiff =
-          PANTRY_STATUS_ORDER[a.status] - PANTRY_STATUS_ORDER[b.status];
-        if (orderDiff !== 0) return orderDiff;
-        return a.name.localeCompare(b.name, 'fr');
-      });
-  }, [pantryItems, pantrySearch]);
-
-  // Suggested staples not yet in pantry
-  const remainingSuggestedStaples = useMemo(() => {
-    const existingKeys = new Set(pantryItems.map((p) => compareKey(p.name)));
-    return SUGGESTED_PANTRY_STAPLES.filter(
-      (staple) => !existingKeys.has(compareKey(staple))
-    );
-  }, [pantryItems]);
+  // Sorted pantry items for "Ma couisine"
+  const sortedPantryItems = useMemo(
+    () =>
+      [...pantryItems].sort((a, b) => a.name.localeCompare(b.name, 'fr')),
+    [pantryItems]
+  );
 
   const handleSubmitShopping = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -327,92 +259,22 @@ export const ShoppingPanel: React.FC = () => {
     setFocused(false);
   };
 
-  const openNewPantryForm = () => {
-    setPantryForm(EMPTY_PANTRY_FORM);
-    setShowPantryForm(true);
-  };
-
-  const openEditPantryForm = (item: PantryItem) => {
-    setPantryForm({
-      editingId: item.id,
-      name: item.name,
-      quantityStr: item.quantity === null ? '' : String(item.quantity),
-      unit: item.unit ?? 'g',
-      quantityLabel: item.quantityLabel ?? '',
-      status: item.status,
-      isStaple: item.isStaple,
-    });
-    setShowPantryForm(true);
-  };
-
-  const handleSavePantryForm = async (e: React.FormEvent) => {
+  const handleSubmitPantry = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = pantryForm.name.trim();
-    if (!cleanName || savingPantry) return;
-
-    setSavingPantry(true);
-    try {
-      const normalizedQty = pantryForm.quantityStr.trim().replace(',', '.');
-      const parsedNum =
-        normalizedQty === '' ? null : Number.parseFloat(normalizedQty);
-      const validQty =
-        parsedNum !== null && Number.isFinite(parsedNum) ? parsedNum : null;
-      const cleanUnit = validQty !== null ? pantryForm.unit.trim() || null : null;
-      const cleanLabel = pantryForm.quantityLabel.trim() || null;
-
-      if (pantryForm.editingId) {
-        await updatePantryItem(pantryForm.editingId, {
-          name: cleanName,
-          quantity: validQty,
-          unit: cleanUnit,
-          quantityLabel: cleanLabel,
-          status: pantryForm.status,
-          isStaple: pantryForm.isStaple,
-          lastConfirmedAt: new Date().toISOString(),
-        });
-      } else {
-        await upsertPantryItem({
-          name: cleanName,
-          quantity: validQty,
-          unit: cleanUnit,
-          quantityLabel: cleanLabel,
-          status: pantryForm.status,
-          isStaple: pantryForm.isStaple,
-        });
-      }
-
-      setPantryForm(EMPTY_PANTRY_FORM);
-      setShowPantryForm(false);
-    } finally {
-      setSavingPantry(false);
-    }
-  };
-
-  const handleCyclePantryStatus = async (item: PantryItem) => {
-    const nextStatus = NEXT_PANTRY_STATUS[item.status];
-    await updatePantryItem(item.id, {
-      status: nextStatus,
-      lastConfirmedAt: new Date().toISOString(),
+    const trimmed = pantryName.trim();
+    if (!trimmed) return;
+    const parsedQty = parseQuickPantryQuantity(pantryQty);
+    await upsertPantryItem({
+      name: trimmed,
+      quantity: parsedQty.quantity,
+      unit: parsedQty.unit,
+      quantityLabel: parsedQty.quantityLabel,
+      status: 'dispo',
+      isStaple: false,
     });
-  };
-
-  const toggleSuggestedStaple = (staple: string) => {
-    setSelectedStaples((prev) =>
-      prev.includes(staple)
-        ? prev.filter((s) => s !== staple)
-        : [...prev, staple]
-    );
-  };
-
-  const handleConfirmSelectedStaples = async () => {
-    if (selectedStaples.length === 0 || confirmingStaples) return;
-    setConfirmingStaples(true);
-    try {
-      await confirmSuggestedStaples(selectedStaples);
-      setSelectedStaples([]);
-    } finally {
-      setConfirmingStaples(false);
-    }
+    setPantryName('');
+    setPantryQty('');
+    pantryNameInputRef.current?.focus();
   };
 
   const showDropdown = focused && suggestions.length > 0;
@@ -450,7 +312,7 @@ export const ShoppingPanel: React.FC = () => {
         >
           <ChefHat size={16} />
           <span>Ma couisine</span>
-          <span className="shopping-seg-badge">{pantryDispoCount}</span>
+          <span className="shopping-seg-badge">{pantryItems.length}</span>
         </button>
       </div>
 
@@ -572,15 +434,6 @@ export const ShoppingPanel: React.FC = () => {
 
                         <ul className="shopping-list">
                           {group.items.map((item) => {
-                            const linkedPantry = item.pantryItemId
-                              ? pantryById.get(item.pantryItemId)
-                              : undefined;
-                            const isRunningLow =
-                              Boolean(
-                                item.quantity
-                                  ?.toLowerCase()
-                                  .includes('bientôt fini')
-                              ) || linkedPantry?.status === 'bientot_fini';
                             const displayQty = cleanDisplayQuantity(
                               item.quantity
                             );
@@ -615,7 +468,6 @@ export const ShoppingPanel: React.FC = () => {
                                     </div>
 
                                     {(prepNotes.length > 0 ||
-                                      isRunningLow ||
                                       item.forcedToBuy) && (
                                       <div className="shopping-item-tags">
                                         {prepNotes.map((note) => (
@@ -626,12 +478,6 @@ export const ShoppingPanel: React.FC = () => {
                                             {note}
                                           </span>
                                         ))}
-                                        {isRunningLow && (
-                                          <span className="shopping-notice-badge shopping-notice-badge--warn">
-                                            <AlertTriangle size={11} />
-                                            Bientôt fini en cuisine
-                                          </span>
-                                        )}
                                         {item.forcedToBuy && (
                                           <span className="shopping-notice-badge shopping-notice-badge--manual">
                                             Ajouté manuellement
@@ -776,15 +622,6 @@ export const ShoppingPanel: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                className="pantry-action-btn pantry-action-btn--warn"
-                                onClick={() =>
-                                  void markShoppingItemRunningLow(item.id)
-                                }
-                              >
-                                Bientôt fini
-                              </button>
-                              <button
-                                type="button"
                                 className="pantry-action-btn pantry-action-btn--sage"
                                 onClick={() =>
                                   void confirmShoppingItemInPantry(item.id)
@@ -868,368 +705,116 @@ export const ShoppingPanel: React.FC = () => {
         /* ================================================================
            SUB-VIEW 2: MA COUISINE
            ================================================================ */
-        <div className="pantry-view">
-          {/* Search + Add bar */}
-          <div className="pantry-toolbar">
-            <div className="search-field pantry-search-field">
-              <Search size={16} className="search-field-icon" />
+        <>
+          <div className="shopping-add-wrap">
+            <form
+              className="shopping-form"
+              onSubmit={(e) => void handleSubmitPantry(e)}
+            >
+              <input
+                ref={pantryNameInputRef}
+                type="text"
+                className="shopping-name-input"
+                placeholder="Ajouter un produit en cuisine..."
+                value={pantryName}
+                onChange={(e) => setPantryName(e.target.value)}
+                autoComplete="off"
+                aria-label="Nom du produit en cuisine"
+              />
               <input
                 type="text"
-                className="search-field-input"
-                placeholder="Rechercher dans ma couisine..."
-                value={pantrySearch}
-                onChange={(e) => setPantrySearch(e.target.value)}
-                aria-label="Rechercher un produit en cuisine"
+                className="shopping-qty-input"
+                placeholder="Qté"
+                value={pantryQty}
+                onChange={(e) => setPantryQty(e.target.value)}
+                autoComplete="off"
+                aria-label="Quantité en cuisine"
               />
-              {pantrySearch && (
-                <button
-                  type="button"
-                  className="search-clear-btn"
-                  onClick={() => setPantrySearch('')}
-                  aria-label="Effacer la recherche"
-                >
-                  <X size={15} />
-                </button>
-              )}
-            </div>
-
-            <button
-              type="button"
-              className="btn btn-primary btn-sm pantry-add-toggle-btn"
-              onClick={() => {
-                if (showPantryForm && !pantryForm.editingId) {
-                  setShowPantryForm(false);
-                } else {
-                  openNewPantryForm();
-                }
-              }}
-            >
-              <Plus size={16} />
-              <span>Ajouter</span>
-            </button>
+              <button
+                type="submit"
+                className="shopping-submit-btn"
+                disabled={!pantryName.trim()}
+                aria-label="Ajouter dans Ma couisine"
+              >
+                <Plus size={20} />
+              </button>
+            </form>
           </div>
 
-          {/* Inline Add / Edit Form */}
-          {showPantryForm && (
-            <form
-              className="pantry-editor-card"
-              onSubmit={(e) => void handleSavePantryForm(e)}
-            >
-              <div className="pantry-editor-header">
-                <h3 className="pantry-editor-title">
-                  {pantryForm.editingId
-                    ? 'Modifier le produit'
-                    : 'Ajouter dans Ma couisine'}
-                </h3>
-                <button
-                  type="button"
-                  className="icon-btn icon-btn--subtle"
-                  onClick={() => {
-                    setShowPantryForm(false);
-                    setPantryForm(EMPTY_PANTRY_FORM);
-                  }}
-                  aria-label="Fermer le formulaire"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-
-              <div className="field-group">
-                <label className="field-label" htmlFor="pantry-name-input">
-                  Nom du produit *
-                </label>
-                <input
-                  id="pantry-name-input"
-                  type="text"
-                  className="field-input field-input--sm"
-                  placeholder="Ex. parmesan, huile d'olive, lentilles..."
-                  value={pantryForm.name}
-                  onChange={(e) =>
-                    setPantryForm((prev) => ({ ...prev, name: e.target.value }))
-                  }
-                  required
-                />
-              </div>
-
-              <div className="pantry-qty-grid">
-                <div className="field-group">
-                  <label className="field-label" htmlFor="pantry-qty-input">
-                    Quantité
-                  </label>
-                  <input
-                    id="pantry-qty-input"
-                    type="text"
-                    inputMode="decimal"
-                    className="field-input field-input--sm"
-                    placeholder="Ex. 250"
-                    value={pantryForm.quantityStr}
-                    onChange={(e) =>
-                      setPantryForm((prev) => ({
-                        ...prev,
-                        quantityStr: e.target.value,
-                      }))
-                    }
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="pantry-unit-input">
-                    Unité
-                  </label>
-                  <input
-                    id="pantry-unit-input"
-                    type="text"
-                    list="pantry-unit-suggestions"
-                    className="field-input field-input--sm"
-                    placeholder="g, ml, L..."
-                    value={pantryForm.unit}
-                    onChange={(e) =>
-                      setPantryForm((prev) => ({
-                        ...prev,
-                        unit: e.target.value,
-                      }))
-                    }
-                  />
-                  <datalist id="pantry-unit-suggestions">
-                    {COMMON_PANTRY_UNITS.map((u) => (
-                      <option key={u} value={u} />
-                    ))}
-                  </datalist>
-                </div>
-              </div>
-
-              <div className="field-group">
-                <label className="field-label" htmlFor="pantry-label-input">
-                  Ou indication libre
-                </label>
-                <input
-                  id="pantry-label-input"
-                  type="text"
-                  className="field-input field-input--sm"
-                  placeholder="Ex. une bouteille entamée, un fond de paquet..."
-                  value={pantryForm.quantityLabel}
-                  onChange={(e) =>
-                    setPantryForm((prev) => ({
-                      ...prev,
-                      quantityLabel: e.target.value,
-                    }))
-                  }
-                />
-              </div>
-
-              <div className="field-group">
-                <span className="field-label">État du stock</span>
-                <div className="pantry-status-selector" role="radiogroup">
-                  {(['dispo', 'bientot_fini', 'fini'] as PantryStatus[]).map(
-                    (st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        role="radio"
-                        aria-checked={pantryForm.status === st}
-                        className={`pantry-status-option pantry-status-option--${st}${
-                          pantryForm.status === st ? ' is-selected' : ''
-                        }`}
-                        onClick={() =>
-                          setPantryForm((prev) => ({ ...prev, status: st }))
-                        }
-                      >
-                        {PANTRY_STATUS_LABELS[st]}
-                      </button>
-                    )
-                  )}
-                </div>
-              </div>
-
-              <label className="pantry-staple-toggle">
-                <input
-                  type="checkbox"
-                  checked={pantryForm.isStaple}
-                  onChange={(e) =>
-                    setPantryForm((prev) => ({
-                      ...prev,
-                      isStaple: e.target.checked,
-                    }))
-                  }
-                />
-                <span>Base permanente (sel, huile, épices du quotidien...)</span>
-              </label>
-
-              <div className="pantry-editor-actions">
-                <button
-                  type="button"
-                  className="btn-ghost btn-sm"
-                  onClick={() => {
-                    setShowPantryForm(false);
-                    setPantryForm(EMPTY_PANTRY_FORM);
-                  }}
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary btn-sm"
-                  disabled={!pantryForm.name.trim() || savingPantry}
-                >
-                  {savingPantry
-                    ? 'Enregistrement...'
-                    : pantryForm.editingId
-                      ? 'Mettre à jour'
-                      : 'Enregistrer'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Household Pantry List */}
-          {pantryItems.length === 0 ? (
-            <div className="empty-state empty-state--compact">
+          {sortedPantryItems.length === 0 ? (
+            <div className="empty-state">
               <div className="empty-state-icon empty-state-icon--sage">
-                <ChefHat size={28} />
+                <ChefHat size={30} />
               </div>
               <h3 className="empty-state-title font-display">
-                Votre cuisine est encore vide
+                Votre cuisine est vide
               </h3>
               <p className="empty-state-text">
-                Ajoutez ce que vous avez sous la main ou validez vos bases
-                courantes ci-dessous pour alléger vos listes de courses.
-              </p>
-            </div>
-          ) : filteredPantryItems.length === 0 ? (
-            <div className="empty-state empty-state--compact">
-              <p className="empty-state-title">Aucun produit trouvé</p>
-              <p className="empty-state-text">
-                Aucun produit de votre cuisine ne correspond à « {pantrySearch}{' '}
-                ».
+                Ajoutez ci-dessus ce que vous avez déjà à la maison pour alléger
+                vos listes de courses.
               </p>
             </div>
           ) : (
-            <section className="shopping-section">
-              <div className="shopping-section-header">
-                <h2 className="shopping-section-title">
-                  En cuisine · <span>{filteredPantryItems.length}</span>
-                </h2>
-              </div>
+            <div className="shopping-sections">
+              <section className="shopping-section">
+                <div className="shopping-section-header">
+                  <h2 className="shopping-section-title">
+                    En cuisine · <span>{sortedPantryItems.length}</span>
+                  </h2>
+                </div>
 
-              <ul className="pantry-list">
-                {filteredPantryItems.map((item) => {
-                  const stockLabel = getStockLabel(item);
-                  const confirmedDate = formatShortFrenchDate(
-                    item.lastConfirmedAt
-                  );
-                  return (
-                    <li key={item.id} className="pantry-row">
-                      <div className="pantry-row-main">
-                        <div className="pantry-row-top">
-                          <span className="pantry-row-name">{item.name}</span>
-                          {item.isStaple && (
-                            <span className="pantry-staple-badge">Base</span>
-                          )}
-                          <button
-                            type="button"
-                            className={`pantry-status-pill pantry-status-pill--${item.status}`}
-                            onClick={() => void handleCyclePantryStatus(item)}
-                            title="Toucher pour changer l'état"
-                            aria-label={`État ${PANTRY_STATUS_LABELS[item.status]}, toucher pour modifier`}
-                          >
-                            {PANTRY_STATUS_LABELS[item.status]}
-                          </button>
-                        </div>
-
-                        <div className="pantry-row-meta">
+                <ul className="shopping-list">
+                  {sortedPantryItems.map((item) => {
+                    const stockLabel = getStockLabel(item);
+                    const alreadyInCart = toBuyNameSet.has(
+                      compareKey(item.name)
+                    );
+                    return (
+                      <li key={item.id} className="shopping-row">
+                        <div className="shopping-row-main">
+                          <span className="shopping-item-name">
+                            {item.name}
+                          </span>
                           {stockLabel && (
-                            <span className="pantry-row-qty">{stockLabel}</span>
-                          )}
-                          {confirmedDate && (
-                            <span className="pantry-confirmed-caption">
-                              Confirmé le {confirmedDate}
+                            <span className="shopping-qty-pill">
+                              {stockLabel}
                             </span>
                           )}
                         </div>
-                      </div>
-
-                      <div className="pantry-row-actions">
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn--subtle"
-                          onClick={() => void confirmPantryItem(item.id)}
-                          aria-label={`Confirmer ${item.name}`}
-                          title="Confirmer disponible"
-                        >
-                          <CheckCircle2 size={16} />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn--subtle"
-                          onClick={() => openEditPantryForm(item)}
-                          aria-label={`Modifier ${item.name}`}
-                          title="Modifier"
-                        >
-                          <Pencil size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn--subtle icon-btn--danger"
-                          onClick={() => void deletePantryItem(item.id)}
-                          aria-label={`Supprimer ${item.name}`}
-                          title="Supprimer"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
+                        <div className="pantry-row-actions">
+                          <button
+                            type="button"
+                            className={`icon-btn icon-btn--subtle${alreadyInCart ? ' is-in-cart' : ''}`}
+                            onClick={() =>
+                              void addShoppingItem(item.name, '')
+                            }
+                            aria-label={`Ajouter ${item.name} au panier`}
+                            title={
+                              alreadyInCart
+                                ? 'Déjà dans les achats (ajouter encore)'
+                                : 'Ajouter au panier'
+                            }
+                          >
+                            <ShoppingBasket size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn icon-btn--subtle shopping-delete-btn"
+                            onClick={() => void deletePantryItem(item.id)}
+                            aria-label={`Retirer ${item.name} de la cuisine`}
+                            title="Retirer de la cuisine"
+                          >
+                            <X size={16} />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            </div>
           )}
-
-          {/* Proposition de bases courantes à confirmer */}
-          {remainingSuggestedStaples.length > 0 && (
-            <section className="staples-card">
-              <div className="staples-card-header">
-                <h3 className="staples-card-title font-display">
-                  Bases courantes à confirmer
-                </h3>
-                <p className="staples-card-caption">
-                  Sélectionnez ce que vous avez déjà chez vous — rien n&apos;est
-                  activé sans votre validation.
-                </p>
-              </div>
-
-              <div className="staples-chips">
-                {remainingSuggestedStaples.map((staple) => {
-                  const selected = selectedStaples.includes(staple);
-                  return (
-                    <button
-                      key={staple}
-                      type="button"
-                      className={`staple-chip${selected ? ' is-selected' : ''}`}
-                      onClick={() => toggleSuggestedStaple(staple)}
-                      aria-pressed={selected}
-                    >
-                      {selected ? <Check size={13} strokeWidth={3} /> : <Plus size={13} />}
-                      <span>{staple}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                type="button"
-                className="btn btn-primary btn-block staples-confirm-btn"
-                disabled={selectedStaples.length === 0 || confirmingStaples}
-                onClick={() => void handleConfirmSelectedStaples()}
-              >
-                <Check size={16} />
-                <span>
-                  {confirmingStaples
-                    ? 'Validation...'
-                    : `Confirmer la sélection (${selectedStaples.length})`}
-                </span>
-              </button>
-            </section>
-          )}
-        </div>
+        </>
       )}
     </div>
   );

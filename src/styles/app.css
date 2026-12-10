@@ -3845,6 +3845,10 @@ ol {
   flex-shrink: 0;
 }
 
+.pantry-row-actions .icon-btn.is-in-cart {
+  color: var(--sage);
+}
+
 /* Suggested Staples Confirmation Card */
 .staples-card {
   background: var(--bg-card);
