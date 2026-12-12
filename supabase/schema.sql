@@ -133,6 +133,13 @@ create table if not exists public.shopping_history (
   unique (household_id, name)
 );
 
+create table if not exists public.shopping_carts (
+  household_id uuid primary key references public.households (id) on delete cascade,
+  status text not null default 'draft' check (status in ('draft', 'validated', 'processing', 'ordered')),
+  validated_at timestamptz null,
+  updated_at timestamptz not null default now()
+);
+
 -- -----------------------------------------------------------------------------
 -- 2. Indexes
 -- -----------------------------------------------------------------------------
@@ -246,6 +253,12 @@ create trigger trg_shopping_items_updated_at
   for each row
   execute function public.set_updated_at();
 
+drop trigger if exists trg_shopping_carts_updated_at on public.shopping_carts;
+create trigger trg_shopping_carts_updated_at
+  before update on public.shopping_carts
+  for each row
+  execute function public.set_updated_at();
+
 -- Handles new auth.users signups:
 -- 1. Creates a public.profiles row
 -- 2. Automatically accepts any pending household_invitations matching lower(new.email)
@@ -345,6 +358,7 @@ alter table public.meal_plans enable row level security;
 alter table public.pantry_items enable row level security;
 alter table public.shopping_items enable row level security;
 alter table public.shopping_history enable row level security;
+alter table public.shopping_carts enable row level security;
 
 -- profiles: users can read/update their own profile, and read profiles of fellow household members
 create policy "profiles_select_self_or_household"
@@ -526,3 +540,25 @@ create policy "shopping_history_all_member"
   to authenticated
   using (private.is_household_member(household_id))
   with check (private.is_household_member(household_id));
+
+-- shopping_carts
+create policy "shopping_carts_select_member"
+  on public.shopping_carts for select
+  to authenticated
+  using (private.is_household_member(household_id));
+
+create policy "shopping_carts_insert_member"
+  on public.shopping_carts for insert
+  to authenticated
+  with check (private.is_household_member(household_id));
+
+create policy "shopping_carts_update_member"
+  on public.shopping_carts for update
+  to authenticated
+  using (private.is_household_member(household_id))
+  with check (private.is_household_member(household_id));
+
+create policy "shopping_carts_delete_member"
+  on public.shopping_carts for delete
+  to authenticated
+  using (private.is_household_member(household_id));

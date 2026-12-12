@@ -117,6 +117,15 @@ export interface ShoppingHistoryItem {
   lastUsedAt: string;
 }
 
+export type ShoppingCartStatus = 'draft' | 'validated' | 'processing' | 'ordered';
+
+export interface ShoppingCart {
+  householdId: string;
+  status: ShoppingCartStatus;
+  validatedAt: string | null;
+  updatedAt: string | null;
+}
+
 export type ActiveTab = 'calendar' | 'recipes' | 'shopping';
 
 export interface AppDataSnapshot {
@@ -130,4 +139,5 @@ export interface AppDataSnapshot {
   pantryItems: PantryItem[];
   shoppingItems: ShoppingItem[];
   shoppingHistory: ShoppingHistoryItem[];
+  shoppingCarts: ShoppingCart[];
 }

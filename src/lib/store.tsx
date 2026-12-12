@@ -20,6 +20,8 @@ import type {
   MealSlot,
   PantryItem,
   Recipe,
+  ShoppingCart,
+  ShoppingCartStatus,
   ShoppingHistoryItem,
   ShoppingItem,
   Tag,
@@ -194,6 +196,9 @@ function loadDemoSnapshot(): AppDataSnapshot {
       shoppingHistory: Array.isArray(parsed.shoppingHistory)
         ? parsed.shoppingHistory
         : base.shoppingHistory,
+      shoppingCarts: Array.isArray(parsed.shoppingCarts)
+        ? parsed.shoppingCarts
+        : base.shoppingCarts,
     };
     return pruneSnapshotMealPlans(merged);
   } catch {
@@ -213,6 +218,7 @@ function emptySnapshot(): AppDataSnapshot {
     pantryItems: [],
     shoppingItems: [],
     shoppingHistory: [],
+    shoppingCarts: [],
   };
 }
 
@@ -345,6 +351,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pantryItemsRes,
         shoppingItemsRes,
         shoppingHistoryRes,
+        shoppingCartsRes,
       ] = await Promise.all([
         supabase
           .from('households')
@@ -396,6 +403,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .select('id, household_id, name, use_count, last_used_at')
           .in('household_id', householdIds)
           .order('use_count', { ascending: false }),
+        supabase
+          .from('shopping_carts')
+          .select('household_id, status, validated_at, updated_at')
+          .in('household_id', householdIds),
       ]);
 
       const households: Household[] = (householdsRes.data ?? []).map((h) => ({
@@ -485,6 +496,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         lastUsedAt: h.last_used_at as string,
       }));
 
+      const shoppingCarts: ShoppingCart[] = (shoppingCartsRes.data ?? []).map((c) => ({
+        householdId: c.household_id as string,
+        status: (c.status as ShoppingCartStatus) ?? 'draft',
+        validatedAt: (c.validated_at as string | null) ?? null,
+        updatedAt: (c.updated_at as string | null) ?? null,
+      }));
+
       setSnapshot((prev) => {
         const keepActive = households.some((h) => h.id === prev.activeHouseholdId)
           ? prev.activeHouseholdId
@@ -500,6 +518,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           pantryItems,
           shoppingItems,
           shoppingHistory,
+          shoppingCarts,
         };
       });
     } finally {
@@ -605,6 +624,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         .sort((a, b) => b.useCount - a.useCount || b.lastUsedAt.localeCompare(a.lastUsedAt)),
     [snapshot.shoppingHistory, activeHouseholdId]
   );
+
+  const shoppingCart = useMemo<ShoppingCart>(() => {
+    const existing = snapshot.shoppingCarts.find(
+      (c) => c.householdId === activeHouseholdId
+    );
+    return (
+      existing ?? {
+        householdId: activeHouseholdId,
+        status: 'draft',
+        validatedAt: null,
+        updatedAt: null,
+      }
+    );
+  }, [snapshot.shoppingCarts, activeHouseholdId]);
 
   // Auth actions
   const getAuthRedirectUrl = useCallback(
@@ -1852,6 +1885,84 @@ export function AppProvider({ children }: { children: ReactNode }) {
     showToast('Articles cochés supprimés');
   }, [activeHouseholdId, isSupabaseMode, showToast]);
 
+  const setShoppingCartStatus = useCallback(
+    async (status: ShoppingCartStatus) => {
+      if (!activeHouseholdId) return;
+      const nowIso = new Date().toISOString();
+      const existing = snapshot.shoppingCarts.find(
+        (c) => c.householdId === activeHouseholdId
+      );
+      let validatedAt: string | null = existing?.validatedAt ?? null;
+      if (status === 'draft') {
+        validatedAt = null;
+      } else if (status === 'validated') {
+        validatedAt = nowIso;
+      } else if (!validatedAt) {
+        validatedAt = nowIso;
+      }
+
+      if (isSupabaseMode && supabase) {
+        const { data, error } = await supabase
+          .from('shopping_carts')
+          .upsert(
+            {
+              household_id: activeHouseholdId,
+              status,
+              validated_at: validatedAt,
+            },
+            { onConflict: 'household_id' }
+          )
+          .select('household_id, status, validated_at, updated_at')
+          .single();
+
+        if (error || !data) {
+          showToast('Impossible de mettre à jour le statut du panier.');
+          return;
+        }
+
+        const saved: ShoppingCart = {
+          householdId: data.household_id as string,
+          status: data.status as ShoppingCartStatus,
+          validatedAt: (data.validated_at as string | null) ?? null,
+          updatedAt: (data.updated_at as string | null) ?? null,
+        };
+
+        setSnapshot((prev) => ({
+          ...prev,
+          shoppingCarts: [
+            ...prev.shoppingCarts.filter((c) => c.householdId !== activeHouseholdId),
+            saved,
+          ],
+        }));
+      } else {
+        const saved: ShoppingCart = {
+          householdId: activeHouseholdId,
+          status,
+          validatedAt,
+          updatedAt: nowIso,
+        };
+        setSnapshot((prev) => ({
+          ...prev,
+          shoppingCarts: [
+            ...prev.shoppingCarts.filter((c) => c.householdId !== activeHouseholdId),
+            saved,
+          ],
+        }));
+      }
+
+      if (status === 'validated') {
+        showToast('Panier validé — en attente de commande');
+      } else if (status === 'draft') {
+        showToast('Panier rouvert en édition');
+      } else if (status === 'processing') {
+        showToast('Commande en cours');
+      } else if (status === 'ordered') {
+        showToast('Commande marquée comme passée');
+      }
+    },
+    [activeHouseholdId, isSupabaseMode, showToast, snapshot.shoppingCarts]
+  );
+
   const value = useMemo<AppContextValue>(
     () => ({
       isSupabaseMode,
@@ -1904,6 +2015,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       shoppingItems,
       shoppingHistory,
+      shoppingCart,
+      setShoppingCartStatus,
       addShoppingItem,
       addRecipeIngredientsToShopping,
       addRecipesToShopping,
@@ -1955,6 +2068,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deletePantryItem,
       shoppingItems,
       shoppingHistory,
+      shoppingCart,
+      setShoppingCartStatus,
       addShoppingItem,
       addRecipeIngredientsToShopping,
       addRecipesToShopping,

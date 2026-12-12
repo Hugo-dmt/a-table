@@ -2,11 +2,14 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
+  CheckCircle2,
   ChefHat,
   Clock,
   History,
   Plus,
+  RotateCcw,
   ShoppingBasket,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { useApp } from '../lib/store';
@@ -60,6 +63,8 @@ export const ShoppingPanel: React.FC = () => {
     recipes,
     shoppingItems,
     shoppingHistory,
+    shoppingCart,
+    setShoppingCartStatus,
     pantryItems,
     addShoppingItem,
     validateShoppingItem,
@@ -524,6 +529,80 @@ export const ShoppingPanel: React.FC = () => {
             )}
           </div>
 
+          {shoppingCart.status === 'validated' && (
+            <div className="cart-status-banner cart-status-banner--validated" role="status">
+              <div className="cart-status-banner-main">
+                <CheckCircle2 size={20} className="cart-status-banner-icon" />
+                <div className="cart-status-banner-copy">
+                  <strong className="cart-status-banner-title">
+                    Panier validé — en attente de commande
+                  </strong>
+                  <p className="cart-status-banner-subtitle">
+                    Votre assistant peut maintenant prendre le relais pour lancer
+                    la commande.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm cart-status-banner-action"
+                onClick={() => void setShoppingCartStatus('draft')}
+              >
+                <RotateCcw size={14} />
+                <span>Modifier le panier</span>
+              </button>
+            </div>
+          )}
+
+          {shoppingCart.status === 'processing' && (
+            <div className="cart-status-banner cart-status-banner--processing" role="status">
+              <div className="cart-status-banner-main">
+                <Sparkles size={20} className="cart-status-banner-icon" />
+                <div className="cart-status-banner-copy">
+                  <strong className="cart-status-banner-title">
+                    Commande en cours par votre assistant
+                  </strong>
+                  <p className="cart-status-banner-subtitle">
+                    Le panier est pris en charge pour la préparation de la commande.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm cart-status-banner-action"
+                onClick={() => void setShoppingCartStatus('draft')}
+              >
+                <RotateCcw size={14} />
+                <span>Rouvrir</span>
+              </button>
+            </div>
+          )}
+
+          {shoppingCart.status === 'ordered' && (
+            <div className="cart-status-banner cart-status-banner--ordered" role="status">
+              <div className="cart-status-banner-main">
+                <CheckCircle2 size={20} className="cart-status-banner-icon" />
+                <div className="cart-status-banner-copy">
+                  <strong className="cart-status-banner-title">
+                    Commande passée
+                  </strong>
+                  <p className="cart-status-banner-subtitle">
+                    Votre panier a été commandé. Rouvrez-le pour préparer les
+                    prochaines courses.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm cart-status-banner-action"
+                onClick={() => void setShoppingCartStatus('draft')}
+              >
+                <RotateCcw size={14} />
+                <span>Nouveau panier</span>
+              </button>
+            </div>
+          )}
+
           {cartItems.length === 0 ? (
             <div className="empty-state">
               <div className="empty-state-icon empty-state-icon--sage">
@@ -539,6 +618,17 @@ export const ShoppingPanel: React.FC = () => {
             </div>
           ) : (
             <div className="shopping-sections">
+              {shoppingCart.status === 'draft' && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-block cart-validate-btn"
+                  onClick={() => void setShoppingCartStatus('validated')}
+                >
+                  <CheckCircle2 size={18} />
+                  <span>Valider mes courses ({cartItems.length})</span>
+                </button>
+              )}
+
               <section className="shopping-section">
                 <div className="shopping-section-header">
                   <h2 className="shopping-section-title">

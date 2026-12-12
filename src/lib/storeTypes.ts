@@ -7,6 +7,8 @@ import type {
   MealSlot,
   PantryItem,
   Recipe,
+  ShoppingCart,
+  ShoppingCartStatus,
   ShoppingHistoryItem,
   ShoppingItem,
   Tag,
@@ -115,6 +117,8 @@ export interface AppContextValue {
   // Shopping List & Autocomplete History (scoped to activeHousehold)
   shoppingItems: ShoppingItem[];
   shoppingHistory: ShoppingHistoryItem[];
+  shoppingCart: ShoppingCart;
+  setShoppingCartStatus: (status: ShoppingCartStatus) => Promise<void>;
   addShoppingItem: (name: string, quantity?: string) => Promise<void>;
   addRecipeIngredientsToShopping: (
     recipe: Recipe,

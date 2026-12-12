@@ -135,12 +135,17 @@ La présence d'une ligne dans \`/pantry\` signifie que le produit est disponible
 - \`POST ${apiBaseUrl}/shopping-items/archive-checked\` : archive les articles cochés sans suppression physique.
 - \`GET ${apiBaseUrl}/shopping-history\` : paramètres optionnels \`q\`, \`limit\` (défaut 20, max 100).
 
+### 7. Statut de validation du panier (\`/cart\`)
+- \`GET ${apiBaseUrl}/cart\` : retourne l'état du panier du foyer (\`status\` parmi \`draft\`, \`validated\`, \`processing\`, \`ordered\`, \`validated\` booléen, \`validated_at\`, \`updated_at\`, \`item_count\`, et la liste \`items\` des articles actifs dans Courses).
+- \`PATCH ${apiBaseUrl}/cart\` : met à jour le statut du panier (\`{ "status": "draft" | "validated" | "processing" | "ordered" }\`). Quand l'utilisateur clique sur « Valider mes courses » dans l'app, le statut passe à \`validated\` : tu peux alors prendre le relais (passer à \`processing\`, lancer la commande, puis passer à \`ordered\`).
+
 ## Règles de comportement
 1. Avant d'ajouter une recette, vérifie si une recette similaire existe déjà via \`GET /recipes?q=...\`.
 2. Utilise toujours un \`external_id\` stable pour éviter les doublons (recettes, repas et courses), et privilégie \`POST /shopping-items/from-recipes\` pour générer les ingrédients en attente de la semaine.
 3. Consulte \`GET /pantry\` avant de proposer ou générer les courses afin de tenir compte de ce qui est déjà dans « Mes produits ».
-4. Rédige les titres, ingrédients, étapes et notes en français clair.
-5. Confirme-moi toujours les éléments créés ou mis à jour après chaque action.`;
+4. Vérifie \`GET /cart\` pour savoir si le panier est \`validated\` avant de lancer une commande, passe-le à \`processing\` pendant la commande puis à \`ordered\` une fois terminée.
+5. Rédige les titres, ingrédients, étapes et notes en français clair.
+6. Confirme-moi toujours les éléments créés ou mis à jour après chaque action.`;
 }
 
 export function AgentIntegrationSection() {

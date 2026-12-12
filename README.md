@@ -268,5 +268,28 @@ curl -sS "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/shopping-histo
   -H "x-api-key: <MUSE_API_KEY>"
 ```
 
+### 8. Statut de validation du panier (`/cart`)
+
+Cycle de vie du panier du foyer : `draft` → `validated` → `processing` → `ordered`.
+Lorsque l'utilisateur clique sur **« Valider mes courses »** dans l'onglet Courses, le statut passe à `validated` : l'agent peut alors détecter le panier validé, passer le statut à `processing`, exécuter la commande puis marquer `ordered`.
+
+#### Lire l'état et les articles du panier (`GET /cart`)
+
+```bash
+curl -sS "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/cart" \
+  -H "x-api-key: <MUSE_API_KEY>"
+```
+
+Retourne `{ "cart": { "status", "validated", "validated_at", "updated_at", "item_count", "items" } }`.
+
+#### Mettre à jour le statut du panier (`PATCH /cart`)
+
+```bash
+curl -sS -X PATCH "https://<PROJECT_REF>.supabase.co/functions/v1/muse-api/cart" \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: <MUSE_API_KEY>" \
+  -d '{ "status": "processing" }'
+```
+
 
 

@@ -316,4 +316,32 @@ describe('En Couisine — Normalisation atomique, Mes produits, En attente & Cou
     );
     assert.equal(distinctProducts.length, 4);
   });
+
+  it('10. Validation du panier : table shopping_carts, RLS multi-foyer et endpoints /cart dans muse-api', () => {
+    const schemaPath = path.resolve(process.cwd(), 'supabase/schema.sql');
+    const schemaSql = fs.readFileSync(schemaPath, 'utf8');
+    assert.match(schemaSql, /create table if not exists public\.shopping_carts/i);
+    assert.match(
+      schemaSql,
+      /check \(status in \('draft', 'validated', 'processing', 'ordered'\)\)/i
+    );
+    assert.match(schemaSql, /alter table public\.shopping_carts enable row level security/i);
+    assert.match(
+      schemaSql,
+      /create policy "shopping_carts_select_member"[\s\S]*?private\.is_household_member\(household_id\)/i
+    );
+
+    const cartMigrationPath = path.resolve(
+      process.cwd(),
+      'supabase/migrations/20261212120000_add_shopping_carts.sql'
+    );
+    const cartMigrationSql = fs.readFileSync(cartMigrationPath, 'utf8');
+    assert.match(cartMigrationSql, /create table if not exists public\.shopping_carts/i);
+
+    const apiPath = path.resolve(process.cwd(), 'supabase/functions/muse-api/index.ts');
+    const apiSrc = fs.readFileSync(apiPath, 'utf8');
+    assert.match(apiSrc, /route\[0\] === 'cart'/);
+    assert.match(apiSrc, /handleGetCart/);
+    assert.match(apiSrc, /handlePatchCart/);
+  });
 });

@@ -3460,6 +3460,176 @@ async function handleGetShoppingHistory(
 }
 
 // =============================================================================
+// Shopping Cart Status (/cart)
+// =============================================================================
+
+const CART_STATUSES = ['draft', 'validated', 'processing', 'ordered'] as const;
+type CartStatus = (typeof CART_STATUSES)[number];
+const ALLOWED_CART_PATCH_FIELDS = new Set(['status']);
+
+async function buildCartPayload(
+  admin: SupabaseClient,
+  householdId: string,
+  cartRow: { status: string; validated_at: string | null; updated_at: string | null } | null
+) {
+  const [{ data: itemRows, error: itemsError }, pantryItems] = await Promise.all([
+    admin
+      .from('shopping_items')
+      .select(SHOPPING_ITEM_SELECT)
+      .eq('household_id', householdId)
+      .eq('in_cart', true)
+      .eq('checked', false)
+      .is('archived_at', null),
+    fetchHouseholdPantryItems(admin, householdId),
+  ]);
+
+  if (itemsError) {
+    throw new Error('Erreur lors de la lecture des articles du panier.');
+  }
+
+  const items = (itemRows ?? [])
+    .map((row) => serializeShoppingItem(row as unknown as ShoppingItemDbRow, pantryItems))
+    .sort((a, b) => {
+      const catA = a.category ?? '\uffff';
+      const catB = b.category ?? '\uffff';
+      const catCmp = catA.localeCompare(catB, 'fr');
+      if (catCmp !== 0) return catCmp;
+      return a.name.localeCompare(b.name, 'fr');
+    });
+
+  const status = (cartRow?.status ?? 'draft') as CartStatus;
+  return {
+    status,
+    validated: status === 'validated',
+    validated_at: cartRow?.validated_at ?? null,
+    updated_at: cartRow?.updated_at ?? null,
+    item_count: items.length,
+    items,
+  };
+}
+
+async function handleGetCart(
+  admin: SupabaseClient,
+  householdId: string,
+  url: URL
+): Promise<Response> {
+  if (url.searchParams.has('household_id')) {
+    return errorResponse(`Paramètre 'household_id' non autorisé.`, 400);
+  }
+
+  const { data: cartRow, error: cartError } = await admin
+    .from('shopping_carts')
+    .select('status, validated_at, updated_at')
+    .eq('household_id', householdId)
+    .maybeSingle();
+
+  if (cartError) {
+    return errorResponse('Erreur lors de la lecture du statut du panier.', 500);
+  }
+
+  const cart = await buildCartPayload(
+    admin,
+    householdId,
+    cartRow
+      ? {
+          status: cartRow.status as string,
+          validated_at: (cartRow.validated_at as string | null) ?? null,
+          updated_at: (cartRow.updated_at as string | null) ?? null,
+        }
+      : null
+  );
+
+  return jsonResponse({ cart });
+}
+
+async function handlePatchCart(
+  admin: SupabaseClient,
+  householdId: string,
+  req: Request
+): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return errorResponse('Corps JSON invalide.', 400);
+  }
+
+  if (!isPlainObject(body)) {
+    return errorResponse('Le corps de la requête doit être un objet JSON.', 400);
+  }
+
+  const keys = Object.keys(body);
+  if (keys.length === 0) {
+    return errorResponse(`Le champ 'status' est requis (${CART_STATUSES.join(', ')}).`, 400);
+  }
+  for (const key of keys) {
+    if (!ALLOWED_CART_PATCH_FIELDS.has(key)) {
+      return errorResponse(
+        `Champ non autorisé '${key}' pour PATCH /cart (autorisé : status).`,
+        400
+      );
+    }
+  }
+
+  if (
+    typeof body.status !== 'string' ||
+    !CART_STATUSES.includes(body.status as CartStatus)
+  ) {
+    return errorResponse(
+      `'status' doit être parmi : ${CART_STATUSES.join(', ')}.`,
+      400
+    );
+  }
+
+  const nextStatus = body.status as CartStatus;
+
+  const { data: existing, error: fetchError } = await admin
+    .from('shopping_carts')
+    .select('validated_at')
+    .eq('household_id', householdId)
+    .maybeSingle();
+
+  if (fetchError) {
+    return errorResponse('Erreur lors de la lecture du statut du panier.', 500);
+  }
+
+  const nowIso = new Date().toISOString();
+  let validatedAt: string | null = (existing?.validated_at as string | null) ?? null;
+  if (nextStatus === 'draft') {
+    validatedAt = null;
+  } else if (nextStatus === 'validated') {
+    validatedAt = nowIso;
+  } else if (!validatedAt) {
+    validatedAt = nowIso;
+  }
+
+  const { data: saved, error: upsertError } = await admin
+    .from('shopping_carts')
+    .upsert(
+      {
+        household_id: householdId,
+        status: nextStatus,
+        validated_at: validatedAt,
+      },
+      { onConflict: 'household_id' }
+    )
+    .select('status, validated_at, updated_at')
+    .single();
+
+  if (upsertError || !saved) {
+    return errorResponse('Erreur lors de la mise à jour du statut du panier.', 500);
+  }
+
+  const cart = await buildCartPayload(admin, householdId, {
+    status: saved.status as string,
+    validated_at: (saved.validated_at as string | null) ?? null,
+    updated_at: (saved.updated_at as string | null) ?? null,
+  });
+
+  return jsonResponse({ cart });
+}
+
+// =============================================================================
 // Auth & Main Router
 // =============================================================================
 
@@ -3671,6 +3841,20 @@ Deno.serve(async (req: Request) => {
       }
       return errorResponse(
         `Méthode ${req.method} non autorisée sur /shopping-history.`,
+        405
+      );
+    }
+
+    // Shopping Cart Status
+    if (route.length === 1 && route[0] === 'cart') {
+      if (req.method === 'GET') {
+        return await handleGetCart(admin, householdId, url);
+      }
+      if (req.method === 'PATCH') {
+        return await handlePatchCart(admin, householdId, req);
+      }
+      return errorResponse(
+        `Méthode ${req.method} non autorisée sur /cart.`,
         405
       );
     }

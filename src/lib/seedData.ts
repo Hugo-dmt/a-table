@@ -586,5 +586,6 @@ export function createInitialDemoSnapshot(): AppDataSnapshot {
     pantryItems,
     shoppingItems,
     shoppingHistory,
+    shoppingCarts: [],
   };
 }
