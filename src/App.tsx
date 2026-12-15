@@ -4,6 +4,7 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Download,
   Minus,
   Moon,
   Plus,
@@ -20,6 +21,8 @@ import { RecipeDetailSheet } from './components/RecipeDetailSheet';
 import { RecipeEditorSheet } from './components/RecipeEditorSheet';
 import { AuthScreen } from './components/AuthScreen';
 import { HouseholdSheet } from './components/HouseholdSheet';
+import { InstallAppModal } from './components/InstallAppModal';
+import { usePwaInstall } from './hooks/usePwaInstall';
 import type { MealSlot, Recipe } from './types';
 import {
   formatWeekRange,
@@ -222,7 +225,27 @@ function AppShell() {
     recipe: Recipe | null;
   }>({ open: false, recipe: null });
   const [householdOpen, setHouseholdOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
   const [planState, setPlanState] = useState<PlanModalState | null>(null);
+
+  const {
+    platform: installPlatform,
+    isStandalone,
+    canNativeInstall,
+    bannerDismissed,
+    promptNativeInstall,
+    dismissBanner,
+  } = usePwaInstall();
+
+  const handleOpenInstall = async () => {
+    if (canNativeInstall) {
+      const outcome = await promptNativeInstall();
+      if (outcome === 'accepted') {
+        return;
+      }
+    }
+    setInstallModalOpen(true);
+  };
 
   const activeDetailRecipe = useMemo(() => {
     if (!detailState) return null;
@@ -256,20 +279,58 @@ function AppShell() {
             </div>
           </div>
 
-          <button
-            type="button"
-            id="open-household-btn"
-            className="household-pill"
-            onClick={() => setHouseholdOpen(true)}
-            aria-label="Gérer le foyer et le compte"
-          >
-            <span className="household-pill-dot" aria-hidden="true" />
-            <span className="household-pill-name">
-              {activeHousehold?.name ?? 'Mon foyer'}
-            </span>
-            <Users size={15} />
-          </button>
+          <div className="app-header-actions">
+            {!isStandalone && (
+              <button
+                type="button"
+                className="icon-btn header-install-btn"
+                onClick={() => void handleOpenInstall()}
+                aria-label="Ajouter à l'écran d'accueil"
+                title="Ajouter à l'écran d'accueil"
+              >
+                <Download size={17} />
+              </button>
+            )}
+
+            <button
+              type="button"
+              id="open-household-btn"
+              className="household-pill"
+              onClick={() => setHouseholdOpen(true)}
+              aria-label="Gérer le foyer et le compte"
+            >
+              <span className="household-pill-dot" aria-hidden="true" />
+              <span className="household-pill-name">
+                {activeHousehold?.name ?? 'Mon foyer'}
+              </span>
+              <Users size={15} />
+            </button>
+          </div>
         </header>
+
+        {!isStandalone && !bannerDismissed && (
+          <div className="install-banner" role="region" aria-label="Installer l'application">
+            <button
+              type="button"
+              className="install-banner-main"
+              onClick={() => void handleOpenInstall()}
+            >
+              <Download size={16} className="install-banner-icon" />
+              <span className="install-banner-copy">
+                <strong>Ajouter En Couisine à l'écran d'accueil</strong>
+                <span>Accès rapide en plein écran ({installPlatform === 'ios' ? 'iOS' : 'Android'})</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn--subtle install-banner-close"
+              onClick={dismissBanner}
+              aria-label="Masquer la suggestion d'installation"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        )}
 
         <main className="app-main">
           {activeTab === 'calendar' && (
@@ -364,6 +425,24 @@ function AppShell() {
         <HouseholdSheet
           open={householdOpen}
           onClose={() => setHouseholdOpen(false)}
+          isStandalone={isStandalone}
+          onOpenInstall={() => {
+            setHouseholdOpen(false);
+            void handleOpenInstall();
+          }}
+        />
+
+        <InstallAppModal
+          open={installModalOpen}
+          platform={installPlatform}
+          canNativeInstall={canNativeInstall}
+          onNativeInstall={async () => {
+            const outcome = await promptNativeInstall();
+            if (outcome === 'accepted') {
+              setInstallModalOpen(false);
+            }
+          }}
+          onClose={() => setInstallModalOpen(false)}
         />
 
         {planState && (

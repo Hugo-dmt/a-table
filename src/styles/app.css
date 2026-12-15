@@ -2510,22 +2510,309 @@ ol {
   gap: 8px;
 }
 
-.recipe-ingredient-row {
+.recipe-meta-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.recipe-meta-stepper-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+  background: var(--bg-subtle);
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.recipe-meta-stepper-btn:active:not(:disabled) {
+  background: var(--border);
+}
+
+.recipe-meta-stepper-btn:disabled {
+  opacity: 0.35;
+}
+
+.recipe-meta-stepper-val {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink);
+  min-width: 24px;
+  text-align: center;
+}
+
+.field-input--meta-num {
+  text-align: center;
+  font-weight: 600;
+}
+
+.recipe-ingredient-row-top {
   display: grid;
-  grid-template-columns: 62px 68px 1fr 36px;
+  grid-template-columns: 1fr 36px;
   gap: 6px;
   align-items: center;
 }
 
-.field-input--qty,
-.field-input--unit {
-  padding: 8px 6px;
+.recipe-ingredient-row-measure {
+  display: grid;
+  grid-template-columns: 124px 1fr;
+  gap: 8px;
+  align-items: center;
+}
+
+.ing-qty-stepper {
+  display: grid;
+  grid-template-columns: 32px 1fr 32px;
+  align-items: center;
+  height: 38px;
+  padding: 0 3px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.ing-qty-stepper:focus-within {
+  border-color: var(--accent);
+}
+
+.ing-qty-stepper.is-disabled {
+  opacity: 0.55;
+  background: var(--bg-subtle);
+}
+
+.ing-qty-step-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+  background: var(--bg-subtle);
+  margin: 0 auto;
+}
+
+.ing-qty-step-btn:active:not(:disabled) {
+  background: var(--border);
+}
+
+.ing-qty-step-btn:disabled {
+  opacity: 0.35;
+}
+
+.ing-qty-input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: transparent;
   text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  padding: 0 2px;
+  outline: none;
+}
+
+.ing-qty-input::placeholder {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.field-select--unit {
+  height: 38px;
+  padding: 0 28px 0 10px;
   font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background-color: var(--bg-card);
+  cursor: pointer;
 }
 
 .field-input--name {
   min-width: 0;
+}
+
+/* ==========================================================================
+   PWA Install (Header Button, Banner & Modal)
+   ========================================================================== */
+
+.app-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.header-install-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--bg-subtle);
+  color: var(--accent);
+}
+
+.install-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 16px 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-card));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+}
+
+.install-banner-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+}
+
+.install-banner-icon {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.install-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.install-banner-copy strong {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.install-banner-copy span {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.install-banner-close {
+  flex-shrink: 0;
+}
+
+.install-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.install-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.install-app-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: var(--accent);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-sm);
+}
+
+.install-app-name {
+  display: block;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.install-app-desc {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.install-native-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+
+.install-native-btn {
+  min-height: 48px;
+  font-size: 15px;
+  font-weight: 700;
+  gap: 8px;
+}
+
+.install-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
+.install-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.install-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.install-step-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-card));
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.install-step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.install-step-text strong {
+  color: var(--ink);
+  font-weight: 700;
 }
 
 .recipe-step-row {

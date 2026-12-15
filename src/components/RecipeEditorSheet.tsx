@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Check, Plus, Trash2, X } from 'lucide-react';
+import { Check, Minus, Plus, Trash2, X } from 'lucide-react';
 import { useApp } from '../lib/store';
-import { normalizeIngredientsList } from '../lib/ingredients';
+import {
+  formatQuantityForInput,
+  normalizeIngredientsList,
+  parseIngredientQuantity,
+  stepIngredientQuantity,
+} from '../lib/ingredients';
 import type { Ingredient, Recipe } from '../types';
 
 export interface RecipeEditorSheetProps {
@@ -48,20 +53,54 @@ const NEW_TAG_PALETTE = [
   '#6B5494',
 ];
 
-const COMMON_UNITS = [
-  'g',
-  'kg',
-  'ml',
-  'cl',
-  'L',
-  'c. à s.',
-  'c. à c.',
-  'pièces',
-  'tranches',
-  'gousses',
-  'pincées',
-  'au goût',
+const UNIT_GROUPS: Array<{ label: string; units: Array<{ value: string; label: string }> }> = [
+  {
+    label: 'Poids',
+    units: [
+      { value: 'g', label: 'g' },
+      { value: 'kg', label: 'kg' },
+    ],
+  },
+  {
+    label: 'Volume',
+    units: [
+      { value: 'ml', label: 'ml' },
+      { value: 'cl', label: 'cl' },
+      { value: 'L', label: 'L' },
+    ],
+  },
+  {
+    label: 'Cuillères',
+    units: [
+      { value: 'c. à s.', label: 'c. à s.' },
+      { value: 'c. à c.', label: 'c. à c.' },
+    ],
+  },
+  {
+    label: 'Pièces & portions',
+    units: [
+      { value: 'pièces', label: 'pièces' },
+      { value: 'gousses', label: 'gousses' },
+      { value: 'tranches', label: 'tranches' },
+      { value: 'pincées', label: 'pincées' },
+      { value: 'bottes', label: 'bottes' },
+      { value: 'sachets', label: 'sachets' },
+      { value: 'boîtes', label: 'boîtes' },
+      { value: 'pots', label: 'pots' },
+      { value: 'brins', label: 'brins' },
+      { value: 'filets', label: 'filets' },
+      { value: 'pavés', label: 'pavés' },
+    ],
+  },
+  {
+    label: 'Libre',
+    units: [{ value: 'au goût', label: 'au goût' }],
+  },
 ];
+
+const KNOWN_UNIT_VALUES = new Set(
+  UNIT_GROUPS.flatMap((g) => g.units.map((u) => u.value))
+);
 
 interface IngredientDraft {
   id: string;
@@ -81,12 +120,21 @@ function emptyIngredient(): IngredientDraft {
   return {
     id: makeTempId('ing'),
     quantityStr: '',
-    unit: 'g',
+    unit: '',
     name: '',
     prepNote: '',
     optional: false,
     alternativeName: '',
   };
+}
+
+function sanitizeQuantityInput(raw: string): string {
+  // Allow digits, comma, dot, slash, and spaces (for mixed fractions like "1 1/2")
+  return raw.replace(/[^\d.,/\s]/g, '');
+}
+
+function sanitizeIntegerInput(raw: string): string {
+  return raw.replace(/[^\d]/g, '').slice(0, 4);
 }
 
 export function RecipeEditorSheet({
@@ -129,8 +177,12 @@ function RecipeEditorForm({
     recipe?.accentColor || ACCENT_COLORS[0]
   );
   const [servings, setServings] = useState(recipe?.servings || 2);
-  const [prepTime, setPrepTime] = useState(recipe?.prepTime ?? 15);
-  const [cookTime, setCookTime] = useState(recipe?.cookTime ?? 20);
+  const [prepTimeStr, setPrepTimeStr] = useState(
+    recipe ? String(recipe.prepTime) : '15'
+  );
+  const [cookTimeStr, setCookTimeStr] = useState(
+    recipe ? String(recipe.cookTime) : '20'
+  );
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>(() =>
     recipe ? [...recipe.tagIds] : []
   );
@@ -140,8 +192,8 @@ function RecipeEditorForm({
     recipe && recipe.ingredients.length > 0
       ? recipe.ingredients.map((ing) => ({
           id: ing.id,
-          quantityStr: ing.quantity === null ? '' : String(ing.quantity),
-          unit: ing.unit,
+          quantityStr: formatQuantityForInput(ing.quantity),
+          unit: ing.unit ?? '',
           name: ing.name,
           prepNote: ing.prep_note ?? '',
           optional: Boolean(ing.optional),
@@ -241,15 +293,16 @@ function RecipeEditorForm({
     const rawIngredients = ingredients
       .filter((row) => row.name.trim().length > 0)
       .map((row) => {
-        const normalizedQty = row.quantityStr.trim().replace(',', '.');
-        const parsedNum =
-          normalizedQty === '' ? null : Number.parseFloat(normalizedQty);
+        const cleanUnit = row.unit.trim();
+        const isFuzzyUnit = cleanUnit.toLowerCase() === 'au goût';
+        const parsedQty = isFuzzyUnit
+          ? null
+          : parseIngredientQuantity(row.quantityStr);
         return {
           id: row.id,
           name: row.name.trim(),
-          quantity:
-            parsedNum !== null && !Number.isNaN(parsedNum) ? parsedNum : null,
-          unit: row.unit.trim(),
+          quantity: parsedQty,
+          unit: cleanUnit,
           prep_note: row.prepNote.trim() || null,
           optional: row.optional,
           alternative_name: row.alternativeName.trim() || null,
@@ -261,12 +314,15 @@ function RecipeEditorForm({
 
     const parsedSteps = steps.map((s) => s.trim()).filter((s) => s.length > 0);
 
+    const parsedPrep = prepTimeStr.trim() === '' ? 0 : Number.parseInt(prepTimeStr, 10);
+    const parsedCook = cookTimeStr.trim() === '' ? 0 : Number.parseInt(cookTimeStr, 10);
+
     const payload = {
       title: cleanTitle,
       description: description.trim(),
-      servings: Math.max(1, Math.min(24, Number(servings) || 2)),
-      prepTime: Math.max(0, Number(prepTime) || 0),
-      cookTime: Math.max(0, Number(cookTime) || 0),
+      servings: Math.max(1, Math.min(24, Math.round(servings) || 2)),
+      prepTime: Number.isFinite(parsedPrep) && parsedPrep >= 0 ? parsedPrep : 0,
+      cookTime: Number.isFinite(parsedCook) && parsedCook >= 0 ? parsedCook : 0,
       ingredients: parsedIngredients,
       steps: parsedSteps,
       tagIds: selectedTagIds,
@@ -413,19 +469,34 @@ function RecipeEditorForm({
           {/* Numeric Meta Inputs */}
           <div className="field-grid-3">
             <div className="field-group">
-              <label className="field-label" htmlFor="recipe-servings-input">
-                Personnes (base)
-              </label>
-              <input
-                id="recipe-servings-input"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                max={24}
-                className="field-input"
-                value={servings}
-                onChange={(e) => setServings(Number(e.target.value))}
-              />
+              <span className="field-label" id="recipe-servings-label">
+                Personnes
+              </span>
+              <div
+                className="recipe-meta-stepper"
+                role="group"
+                aria-labelledby="recipe-servings-label"
+              >
+                <button
+                  type="button"
+                  className="recipe-meta-stepper-btn"
+                  onClick={() => setServings((s) => Math.max(1, s - 1))}
+                  disabled={servings <= 1}
+                  aria-label="Moins de personnes"
+                >
+                  <Minus size={14} />
+                </button>
+                <span className="recipe-meta-stepper-val">{servings}</span>
+                <button
+                  type="button"
+                  className="recipe-meta-stepper-btn"
+                  onClick={() => setServings((s) => Math.min(24, s + 1))}
+                  disabled={servings >= 24}
+                  aria-label="Plus de personnes"
+                >
+                  <Plus size={14} />
+                </button>
+              </div>
             </div>
 
             <div className="field-group">
@@ -434,12 +505,13 @@ function RecipeEditorForm({
               </label>
               <input
                 id="recipe-prep-input"
-                type="number"
+                type="text"
                 inputMode="numeric"
-                min={0}
-                className="field-input"
-                value={prepTime}
-                onChange={(e) => setPrepTime(Number(e.target.value))}
+                pattern="[0-9]*"
+                className="field-input field-input--meta-num"
+                placeholder="0"
+                value={prepTimeStr}
+                onChange={(e) => setPrepTimeStr(sanitizeIntegerInput(e.target.value))}
               />
             </div>
 
@@ -449,12 +521,13 @@ function RecipeEditorForm({
               </label>
               <input
                 id="recipe-cook-input"
-                type="number"
+                type="text"
                 inputMode="numeric"
-                min={0}
-                className="field-input"
-                value={cookTime}
-                onChange={(e) => setCookTime(Number(e.target.value))}
+                pattern="[0-9]*"
+                className="field-input field-input--meta-num"
+                placeholder="0"
+                value={cookTimeStr}
+                onChange={(e) => setCookTimeStr(sanitizeIntegerInput(e.target.value))}
               />
             </div>
           </div>
@@ -523,82 +596,145 @@ function RecipeEditorForm({
           {/* Ingredients editor */}
           <div className="field-group">
             <span className="field-label">Ingrédients</span>
-            <datalist id="recipe-unit-suggestions">
-              {COMMON_UNITS.map((u) => (
-                <option key={u} value={u} />
-              ))}
-            </datalist>
 
             <div className="recipe-editor-rows">
-              {ingredients.map((row, idx) => (
-                <div key={row.id} className="recipe-ingredient-editor-item">
-                  <div className="recipe-ingredient-row">
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      className="field-input field-input--qty"
-                      placeholder="Qté"
-                      aria-label={`Quantité ingrédient ${idx + 1}`}
-                      value={row.quantityStr}
-                      onChange={(e) =>
-                        updateIngredient(row.id, 'quantityStr', e.target.value)
-                      }
-                    />
-                    <input
-                      type="text"
-                      list="recipe-unit-suggestions"
-                      className="field-input field-input--unit"
-                      placeholder="Unité"
-                      aria-label={`Unité ingrédient ${idx + 1}`}
-                      value={row.unit}
-                      onChange={(e) =>
-                        updateIngredient(row.id, 'unit', e.target.value)
-                      }
-                    />
-                    <input
-                      type="text"
-                      className="field-input field-input--name"
-                      placeholder="Nom de l'ingrédient"
-                      aria-label={`Nom ingrédient ${idx + 1}`}
-                      value={row.name}
-                      onChange={(e) =>
-                        updateIngredient(row.id, 'name', e.target.value)
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="btn-icon btn-icon--danger"
-                      onClick={() => removeIngredient(row.id)}
-                      aria-label={`Supprimer l'ingrédient ${idx + 1}`}
-                    >
-                      <Trash2 size={16} />
-                    </button>
+              {ingredients.map((row, idx) => {
+                const isFuzzyUnit = row.unit.trim().toLowerCase() === 'au goût';
+                const hasCustomUnit =
+                  row.unit.trim().length > 0 && !KNOWN_UNIT_VALUES.has(row.unit);
+
+                return (
+                  <div key={row.id} className="recipe-ingredient-editor-item">
+                    {/* Row 1: Name + Delete */}
+                    <div className="recipe-ingredient-row-top">
+                      <input
+                        type="text"
+                        className="field-input field-input--name"
+                        placeholder="Nom de l'ingrédient (ex. parmesan, œufs)"
+                        aria-label={`Nom ingrédient ${idx + 1}`}
+                        value={row.name}
+                        onChange={(e) =>
+                          updateIngredient(row.id, 'name', e.target.value)
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn-icon btn-icon--danger"
+                        onClick={() => removeIngredient(row.id)}
+                        aria-label={`Supprimer l'ingrédient ${idx + 1}`}
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    </div>
+
+                    {/* Row 2: Quantity stepper + Native Unit select */}
+                    <div className="recipe-ingredient-row-measure">
+                      <div
+                        className={`ing-qty-stepper${isFuzzyUnit ? ' is-disabled' : ''}`}
+                      >
+                        <button
+                          type="button"
+                          className="ing-qty-step-btn"
+                          disabled={isFuzzyUnit || !row.quantityStr.trim()}
+                          onClick={() =>
+                            updateIngredient(
+                              row.id,
+                              'quantityStr',
+                              stepIngredientQuantity(row.quantityStr, row.unit, -1)
+                            )
+                          }
+                          aria-label={`Diminuer la quantité ingrédient ${idx + 1}`}
+                        >
+                          <Minus size={14} />
+                        </button>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          className="ing-qty-input"
+                          placeholder={isFuzzyUnit ? '—' : 'Qté'}
+                          disabled={isFuzzyUnit}
+                          aria-label={`Quantité ingrédient ${idx + 1}`}
+                          value={isFuzzyUnit ? '' : row.quantityStr}
+                          onChange={(e) =>
+                            updateIngredient(
+                              row.id,
+                              'quantityStr',
+                              sanitizeQuantityInput(e.target.value)
+                            )
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="ing-qty-step-btn"
+                          disabled={isFuzzyUnit}
+                          onClick={() =>
+                            updateIngredient(
+                              row.id,
+                              'quantityStr',
+                              stepIngredientQuantity(row.quantityStr, row.unit, 1)
+                            )
+                          }
+                          aria-label={`Augmenter la quantité ingrédient ${idx + 1}`}
+                        >
+                          <Plus size={14} />
+                        </button>
+                      </div>
+
+                      <select
+                        className="field-input field-select--unit"
+                        aria-label={`Unité ingrédient ${idx + 1}`}
+                        value={row.unit}
+                        onChange={(e) => {
+                          const nextUnit = e.target.value;
+                          updateIngredient(row.id, 'unit', nextUnit);
+                          if (nextUnit === 'au goût') {
+                            updateIngredient(row.id, 'quantityStr', '');
+                          }
+                        }}
+                      >
+                        <option value="">Sans unité (pièce)</option>
+                        {hasCustomUnit && (
+                          <option value={row.unit}>{row.unit}</option>
+                        )}
+                        {UNIT_GROUPS.map((group) => (
+                          <optgroup key={group.label} label={group.label}>
+                            {group.units.map((u) => (
+                              <option key={u.value} value={u.value}>
+                                {u.label}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Row 3: Prep note + Optional */}
+                    <div className="recipe-ingredient-subrow">
+                      <input
+                        type="text"
+                        className="field-input field-input--prep"
+                        placeholder="Préparation (ex. râpé, émincé)"
+                        aria-label={`Note de préparation ingrédient ${idx + 1}`}
+                        value={row.prepNote}
+                        onChange={(e) =>
+                          updateIngredient(row.id, 'prepNote', e.target.value)
+                        }
+                      />
+                      <button
+                        type="button"
+                        className={`ing-optional-toggle${row.optional ? ' is-active' : ''}`}
+                        onClick={() =>
+                          updateIngredient(row.id, 'optional', !row.optional)
+                        }
+                        aria-pressed={row.optional}
+                      >
+                        {row.optional && <Check size={12} strokeWidth={3} />}
+                        <span>Facultatif</span>
+                      </button>
+                    </div>
                   </div>
-                  <div className="recipe-ingredient-subrow">
-                    <input
-                      type="text"
-                      className="field-input field-input--prep"
-                      placeholder="Préparation (ex. râpé, émincé)"
-                      aria-label={`Note de préparation ingrédient ${idx + 1}`}
-                      value={row.prepNote}
-                      onChange={(e) =>
-                        updateIngredient(row.id, 'prepNote', e.target.value)
-                      }
-                    />
-                    <button
-                      type="button"
-                      className={`ing-optional-toggle${row.optional ? ' is-active' : ''}`}
-                      onClick={() =>
-                        updateIngredient(row.id, 'optional', !row.optional)
-                      }
-                      aria-pressed={row.optional}
-                    >
-                      {row.optional && <Check size={12} strokeWidth={3} />}
-                      <span>Facultatif</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <button

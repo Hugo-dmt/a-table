@@ -602,6 +602,89 @@ export function formatFrenchQuantity(qty: number | null, unit: string | null): s
 }
 
 /**
+ * Parse a user-entered ingredient quantity string into a finite positive number or null.
+ * Supports decimals with comma or dot ("1,5", "1.5"), fractions ("1/2", "3/4"),
+ * and mixed numbers ("1 1/2"). Returns null for empty or invalid input.
+ */
+export function parseIngredientQuantity(raw: string): number | null {
+  const cleaned = raw.trim().replace(/\s+/g, ' ').replace(/,/g, '.');
+  if (!cleaned) return null;
+
+  // Mixed number: e.g. "1 1/2"
+  const mixedMatch = cleaned.match(/^(\d+(?:\.\d+)?)\s+(\d+)\s*\/\s*(\d+)$/);
+  if (mixedMatch) {
+    const whole = Number.parseFloat(mixedMatch[1]);
+    const num = Number.parseFloat(mixedMatch[2]);
+    const den = Number.parseFloat(mixedMatch[3]);
+    if (den > 0 && Number.isFinite(whole) && Number.isFinite(num)) {
+      const val = whole + num / den;
+      return val > 0 ? Math.round(val * 1000) / 1000 : null;
+    }
+    return null;
+  }
+
+  // Simple fraction: e.g. "1/2", "3/4"
+  const fracMatch = cleaned.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
+  if (fracMatch) {
+    const num = Number.parseFloat(fracMatch[1]);
+    const den = Number.parseFloat(fracMatch[2]);
+    if (den > 0 && Number.isFinite(num) && Number.isFinite(den)) {
+      const val = num / den;
+      return val > 0 ? Math.round(val * 1000) / 1000 : null;
+    }
+    return null;
+  }
+
+  // Plain decimal / integer
+  if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const parsed = Number.parseFloat(cleaned);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return Math.round(parsed * 1000) / 1000;
+}
+
+/**
+ * Format a numeric quantity for an editor input (French comma for decimals, empty for null).
+ */
+export function formatQuantityForInput(qty: number | null): string {
+  if (qty === null || !Number.isFinite(qty) || qty <= 0) return '';
+  const rounded = Math.round(qty * 100) / 100;
+  return Number.isInteger(rounded)
+    ? String(rounded)
+    : String(rounded).replace('.', ',');
+}
+
+/**
+ * Compute the next quantity string when tapping - / + in the recipe editor,
+ * using an intuitive step size based on the selected unit.
+ */
+export function stepIngredientQuantity(
+  currentStr: string,
+  unit: string,
+  delta: 1 | -1
+): string {
+  const current = parseIngredientQuantity(currentStr) ?? 0;
+  const u = compareKey(unit);
+
+  let step = 1;
+  if (u === 'g' || u === 'ml') {
+    step = current >= 100 || (current === 0 && delta > 0) ? 50 : 10;
+    if (delta < 0 && current <= 50) step = 10;
+  } else if (u === 'cl') {
+    step = 5;
+  } else if (u === 'kg' || u === 'l') {
+    step = 0.25;
+  } else if (u === 'c. a s.' || u === 'c. a c.') {
+    step = 0.5;
+  } else {
+    step = 1;
+  }
+
+  const next = Math.round((current + delta * step) * 100) / 100;
+  if (next <= 0) return '';
+  return formatQuantityForInput(next);
+}
+
+/**
  * Check whether a canonical ingredient is present in the household's pantry ("Mes produits").
  * Presence of a row = in pantry. Absence = missing. No intermediate status.
  */

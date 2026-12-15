@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Crown,
+  Download,
   Home,
   KeyRound,
   LogIn,
@@ -10,6 +11,7 @@ import {
   Mail,
   Plus,
   Send,
+  Smartphone,
   UserCheck,
   UserPlus,
   Users,
@@ -21,6 +23,8 @@ import { AgentIntegrationSection } from './AgentIntegrationSection';
 export interface HouseholdSheetProps {
   open: boolean;
   onClose: () => void;
+  isStandalone?: boolean;
+  onOpenInstall?: () => void;
 }
 
 function getInitials(name: string, email: string): string {
@@ -36,12 +40,31 @@ function getFirstName(fullName: string): string {
   return fullName.trim().split(/\s+/)[0] || fullName;
 }
 
-export function HouseholdSheet({ open, onClose }: HouseholdSheetProps) {
+export function HouseholdSheet({
+  open,
+  onClose,
+  isStandalone = false,
+  onOpenInstall,
+}: HouseholdSheetProps) {
   if (!open) return null;
-  return <HouseholdSheetContent onClose={onClose} />;
+  return (
+    <HouseholdSheetContent
+      onClose={onClose}
+      isStandalone={isStandalone}
+      onOpenInstall={onOpenInstall}
+    />
+  );
 }
 
-function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
+function HouseholdSheetContent({
+  onClose,
+  isStandalone,
+  onOpenInstall,
+}: {
+  onClose: () => void;
+  isStandalone: boolean;
+  onOpenInstall?: () => void;
+}) {
   const {
     isSupabaseMode,
     user,
@@ -469,6 +492,28 @@ function HouseholdSheetContent({ onClose }: { onClose: () => void }) {
               </div>
             )}
           </section>
+
+          {/* Installer sur l'écran d'accueil (Android / iOS) */}
+          {!isStandalone && onOpenInstall && (
+            <section className="household-section">
+              <h3 className="household-section-title">Application mobile</h3>
+              <div className="household-account-card">
+                <p className="household-empty-copy">
+                  Ajoutez En Couisine sur votre écran d'accueil Android ou iOS
+                  pour un accès instantané en plein écran.
+                </p>
+                <button
+                  type="button"
+                  className="btn-secondary household-auth-btn"
+                  onClick={onOpenInstall}
+                >
+                  <Smartphone size={16} />
+                  <span>Ajouter à l'écran d'accueil</span>
+                  <Download size={14} />
+                </button>
+              </div>
+            </section>
+          )}
 
           {/* Connecter un agent IA (Muse, Claude, etc.) */}
           <AgentIntegrationSection />

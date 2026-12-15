@@ -7,8 +7,11 @@ import {
   buildDeterministicExternalId,
   canonicalizeSingleName,
   compareKey,
+  formatQuantityForInput,
   isInPantry,
   normalizeIngredient,
+  parseIngredientQuantity,
+  stepIngredientQuantity,
   type PantryItemLike,
 } from '../src/lib/ingredients.ts';
 
@@ -343,5 +346,38 @@ describe('En Couisine — Normalisation atomique, Mes produits, En attente & Cou
     assert.match(apiSrc, /route\[0\] === 'cart'/);
     assert.match(apiSrc, /handleGetCart/);
     assert.match(apiSrc, /handlePatchCart/);
+  });
+
+  it('11. Éditeur de recettes (quantités, fractions, steppers) & PWA Android/iOS (manifest, icônes, SW)', () => {
+    assert.equal(parseIngredientQuantity(''), null);
+    assert.equal(parseIngredientQuantity('200'), 200);
+    assert.equal(parseIngredientQuantity('1,5'), 1.5);
+    assert.equal(parseIngredientQuantity('1.25'), 1.25);
+    assert.equal(parseIngredientQuantity('1/2'), 0.5);
+    assert.equal(parseIngredientQuantity('3/4'), 0.75);
+    assert.equal(parseIngredientQuantity('1 1/2'), 1.5);
+    assert.equal(parseIngredientQuantity('abc'), null);
+    assert.equal(parseIngredientQuantity('0'), null);
+
+    assert.equal(formatQuantityForInput(1.5), '1,5');
+    assert.equal(formatQuantityForInput(200), '200');
+    assert.equal(formatQuantityForInput(null), '');
+
+    assert.equal(stepIngredientQuantity('', 'g', 1), '50');
+    assert.equal(stepIngredientQuantity('100', 'g', 1), '150');
+    assert.equal(stepIngredientQuantity('50', 'g', -1), '40');
+    assert.equal(stepIngredientQuantity('1', '', 1), '2');
+    assert.equal(stepIngredientQuantity('1', '', -1), '');
+    assert.equal(stepIngredientQuantity('1', 'c. à s.', 1), '1,5');
+
+    // PWA files exist & manifest is valid JSON
+    const manifestPath = path.resolve(process.cwd(), 'public/manifest.webmanifest');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.equal(manifest.display, 'standalone');
+    assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+    assert.ok(fs.existsSync(path.resolve(process.cwd(), 'public/icon-192.png')));
+    assert.ok(fs.existsSync(path.resolve(process.cwd(), 'public/icon-512.png')));
+    assert.ok(fs.existsSync(path.resolve(process.cwd(), 'public/apple-touch-icon.png')));
+    assert.ok(fs.existsSync(path.resolve(process.cwd(), 'public/sw.js')));
   });
 });
